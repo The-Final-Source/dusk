@@ -1,5 +1,4 @@
-import { runGate } from "./runGate.js";
-import { normalizeHookInput, type HookOutput } from "./rejections.js";
+import { isGatedFile, normalizeHookInput, type HookOutput } from "./rejections.js";
 
 /**
  * The PreToolUse hook binary. Reads the PreToolUse payload as JSON on stdin and
@@ -62,9 +61,13 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   raw += chunk;
 });
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
   try {
-    emit(runGate(normalizeHookInput(JSON.parse(raw))));
+    const input = normalizeHookInput(JSON.parse(raw));
+    // The checks load the TypeScript parser; most writes (docs, config) never need it.
+    if (!isGatedFile(input.args.file_path)) emit({ decision: "approve" });
+    const { runGate } = await import("./runGate.js");
+    emit(runGate(input));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     emit({
