@@ -1,15 +1,18 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-import type { Intent } from "@dusk/core-schema";
+import { authorFinalizeRecordsPath, tracePath, type AuthorFinalizeRecord, type EvidenceTrace, type Intent } from "@dusk/core-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { checkProvenance, readAuthorTraceIds, readFinalizeCreatedIds } from "./provenanceCheck.js";
+import { checkProvenance, hashIntentFiles, type CheckProvenanceInput } from "./provenanceCheck.js";
+import { readEvidenceTraces, readFinalizeRecords } from "./traceEvidence.js";
 
-// Phase-6 §5.3 — the transcript/provenance checker (design D6). Zero-model pure
-// pass. Unit-tested against a small intents fixture + a `traces.jsonl` fixture,
-// plus an orphaned-intent negative case.
+// Phase-6 §5.3 — intent provenance against the durable finalize record and the
+// author trace that shares its dialog id (design D6). Zero-model.
+
+const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 const intent = (over: Partial<Intent> & Pick<Intent, "id">): Intent => ({
   schema_version: 2,
@@ -22,119 +25,129 @@ const intent = (over: Partial<Intent> & Pick<Intent, "id">): Intent => ({
 });
 
 /** A small but spec-complete tree: a negative triple, a closed-vocab implies, and all three pyramid layers. */
-function fixtureTree(): Map<string, Intent> {
-  const entries: Intent[] = [
-    intent({ id: "api/notifications/list" }),
-    intent({
-      id: "api/notifications/no-pii-in-logs",
-      triples: [{ id: "neg", subject: "log line", predicate: "contains", object: "pii", polarity: "negative" }],
-    }),
-    intent({
-      id: "api/notifications/idempotent-write",
-      compose: "implies",
-      triples: undefined,
-      antecedent: [{ id: "a1", subject: "handler", predicate: "is decorated with", object: "api/write", polarity: "positive" }],
-      consequent: [{ id: "c1", subject: "duplicate key", predicate: "yields", object: "single effect", polarity: "positive" }],
-    }),
-    intent({ id: "api/notifications/list/unit-tests" }),
-    intent({ id: "api/notifications/list/integration-tests" }),
-    intent({ id: "api/notifications/idempotent-write/e2e-tests" }),
-  ];
-  return new Map(entries.map((i) => [i.id, i]));
+const TREE: Intent[] = [
+  intent({ id: "api/list", triples: [{ id: "neg", subject: "log line", predicate: "contains", object: "pii", polarity: "negative" }] }),
+  intent({
+    id: "api/write",
+    compose: "implies",
+    triples: undefined,
+    antecedent: [{ id: "a1", subject: "handler", predicate: "is decorated with", object: "api/write", polarity: "positive" }],
+    consequent: [{ id: "c1", subject: "duplicate key", predicate: "yields", object: "single effect", polarity: "positive" }],
+  }),
+  intent({ id: "api/list/unit-tests" }),
+  intent({ id: "api/list/integration-tests" }),
+  intent({ id: "api/write/e2e-tests" }),
+];
+
+const authorTrace = (dialogId: string, over: Partial<EvidenceTrace> = {}): EvidenceTrace => ({
+  schema_version: 1,
+  trace_id: `tr_${dialogId}`,
+  role: "author",
+  invocation_site: "author",
+  model: "claude-sonnet-4-6",
+  prompt_tokens: 1,
+  completion_tokens: 1,
+  latency_ms: 1,
+  cost_usd: 0,
+  input_summary: { dialog_id: dialogId },
+  ...over,
+});
+
+const record = (dialogId: string, files: Record<string, string>): AuthorFinalizeRecord => ({
+  schema_version: 1,
+  dialog_id: dialogId,
+  finalized_at: "2026-06-01T00:00:00.000Z",
+  user_turns: 5,
+  intents_created: Object.keys(files),
+  intent_sha256: Object.fromEntries(Object.entries(files).map(([id, text]) => [id, sha(text)])),
+});
+
+function input(tree: Intent[] = TREE): CheckProvenanceInput {
+  const ids = tree.map((i) => i.id);
+  return {
+    intents: new Map(tree.map((i) => [i.id, i])),
+    unreadableIntents: [],
+    intentSha256: new Map(ids.map((id) => [id, sha(id)])),
+    finalizeRecords: [record("dlg_1", Object.fromEntries(ids.map((id) => [id, id])))],
+    traces: [authorTrace("dlg_1")],
+  };
 }
 
-describe("checkProvenance — durable-record provenance (D6)", () => {
-  it("passes when every intent has an author trace + finalize record, and the required constructs exist", () => {
-    const intents = fixtureTree();
-    const ids = new Set(intents.keys());
-    const result = checkProvenance({ intents, authorTracedIntentIds: ids, finalizeCreatedIntentIds: ids });
-    expect(result.pass).toBe(true);
-    expect(result.intents_checked).toBe(6);
-    expect(result.has_negative_polarity).toBe(true);
-    expect(result.has_closed_vocab_implies).toBe(true);
-    expect(result.pyramid_layers_present).toEqual(["e2e-tests", "integration-tests", "unit-tests"]);
-    expect(result.violations).toEqual([]);
+const found = (over: Partial<CheckProvenanceInput>): Array<[string, string | undefined]> =>
+  checkProvenance({ ...input(), ...over }).violations.map((v) => [v.kind, v.intent_id]);
+
+describe("checkProvenance", () => {
+  it("passes when every intent matches its finalize record and the Author ran in that dialog", () => {
+    expect(checkProvenance(input())).toEqual({ pass: true, intents_checked: 5, unproven_intent_count: 0, violations: [] });
   });
 
-  it("fails and names an intent with no correlating author trace (orphaned-intent negative case)", () => {
-    const intents = fixtureTree();
-    const all = new Set(intents.keys());
-    const missingAuthor = new Set([...all].filter((id) => id !== "api/notifications/list"));
-    const result = checkProvenance({ intents, authorTracedIntentIds: missingAuthor, finalizeCreatedIntentIds: all });
-    expect(result.pass).toBe(false);
-    expect(result.violations).toContainEqual({ kind: "orphaned_intent_no_author_trace", intent_id: "api/notifications/list" });
+  it("names an intent no finalize record created", () => {
+    const [first] = input().finalizeRecords;
+    const without = { ...first, intents_created: first.intents_created.filter((id) => id !== "api/list") };
+    expect(found({ finalizeRecords: [without] })).toEqual([["no_finalize_record", "api/list"]]);
   });
 
-  it("fails and names an intent with no finalize record", () => {
-    const intents = fixtureTree();
-    const all = new Set(intents.keys());
-    const missingFinalize = new Set([...all].filter((id) => id !== "api/notifications/idempotent-write"));
-    const result = checkProvenance({ intents, authorTracedIntentIds: all, finalizeCreatedIntentIds: missingFinalize });
-    expect(result.pass).toBe(false);
-    expect(result.violations).toContainEqual({ kind: "orphaned_intent_no_finalize_record", intent_id: "api/notifications/idempotent-write" });
+  it("names every intent of a dialog the Author never ran in", () => {
+    expect(found({ traces: [authorTrace("dlg_other")] })).toHaveLength(TREE.length);
+    expect(found({ traces: [authorTrace("dlg_1", { role: "verifier" })] })).toHaveLength(TREE.length);
+    // What production emits today: an author event with no dialog id.
+    expect(found({ traces: [authorTrace("dlg_1", { input_summary: undefined })] })).toEqual(TREE.map((i) => ["no_author_trace", i.id]).sort());
   });
 
-  it("fails when a required construct is absent (no negative triple, no implies, missing a pyramid layer)", () => {
-    const sparse = new Map<string, Intent>([
-      ["api/x", intent({ id: "api/x" })],
-      ["api/x/unit-tests", intent({ id: "api/x/unit-tests" })],
+  it("names an intent edited by hand after finalize", () => {
+    const intentSha256 = new Map([...input().intentSha256, ["api/list", sha("edited")]]);
+    expect(found({ intentSha256 })).toEqual([["edited_after_finalize", "api/list"]]);
+  });
+
+  it("accepts a later scoped edit, which spawns no Author, and then holds the file to that edit", () => {
+    const finalizeRecords = [...input().finalizeRecords, record("dlg_2", { "api/list": "edited" })];
+    expect(found({ finalizeRecords, intentSha256: new Map([...input().intentSha256, ["api/list", sha("edited")]]) })).toEqual([]);
+    expect(found({ finalizeRecords })).toEqual([["edited_after_finalize", "api/list"]]);
+  });
+
+  it("counts an intent file that does not load as unproven", () => {
+    const result = checkProvenance({ ...input(), unreadableIntents: ["api/broken"] });
+    expect(result).toMatchObject({ pass: false, unproven_intent_count: 1 });
+  });
+
+  it("fails an empty tree and a tree without the required constructs", () => {
+    expect(checkProvenance(input([])).violations.map((v) => v.kind)).toContain("no_intents");
+    const sparse = checkProvenance(input([intent({ id: "api/x" }), intent({ id: "api/x/unit-tests" })]));
+    expect(sparse).toMatchObject({ pass: false, unproven_intent_count: 0 });
+    expect(sparse.violations.map((v) => v.kind)).toEqual([
+      "missing_negative_polarity_triple",
+      "missing_closed_vocab_implies",
+      "missing_pyramid_layer",
+      "missing_pyramid_layer",
     ]);
-    const ids = new Set(sparse.keys());
-    const result = checkProvenance({ intents: sparse, authorTracedIntentIds: ids, finalizeCreatedIntentIds: ids });
-    expect(result.pass).toBe(false);
-    expect(result.violations).toContainEqual({ kind: "missing_negative_polarity_triple" });
-    expect(result.violations).toContainEqual({ kind: "missing_closed_vocab_implies" });
-    expect(result.violations).toContainEqual({ kind: "missing_pyramid_layer", layer: "integration-tests" });
-    expect(result.violations).toContainEqual({ kind: "missing_pyramid_layer", layer: "e2e-tests" });
   });
 });
 
-describe("readAuthorTraceIds / readFinalizeCreatedIds — the real-artifact seams", () => {
+describe("the durable-record readers", () => {
   let root: string;
+  const put = (path: string, content: string): void => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content, "utf8");
+  };
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "dusk-prov-"));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  const trace = (over: Record<string, unknown>): string =>
-    JSON.stringify({
-      schema_version: 1,
-      trace_id: "t",
-      role: "author",
-      invocation_site: "author",
-      model: "claude-opus-4",
-      prompt_tokens: 1,
-      completion_tokens: 1,
-      latency_ms: 1,
-      cost_usd: 0,
-      ...over,
-    });
-
-  it("harvests authored intent ids from `role: author` traces, ignoring other roles", () => {
-    const tracesPath = join(root, "traces.jsonl");
-    writeFileSync(
-      tracesPath,
-      [
-        trace({ output_summary: { intents_created: ["api/a", "api/a/unit-tests"] } }),
-        trace({ role: "verifier", invocation_site: "short-cycle", output_summary: { intents_created: ["should-be-ignored"] } }),
-        trace({ output_summary: { intent_id: "api/b" } }),
-        "not json",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
-    const ids = readAuthorTraceIds(tracesPath);
-    expect(ids).toEqual(new Set(["api/a", "api/a/unit-tests", "api/b"]));
+  it("reads records and counts the lines it could not read", () => {
+    put(authorFinalizeRecordsPath(root), `${JSON.stringify(record("dlg_1", { "api/a": "x" }))}\n{"intents_created":["api/b"]}\n`);
+    put(tracePath(root), `${JSON.stringify(authorTrace("dlg_1", { future_field: 1 }))}\n{"trunca`);
+    expect(readFinalizeRecords(root)).toMatchObject({ records: [{ dialog_id: "dlg_1" }], malformed_lines: 1 });
+    expect(readEvidenceTraces(root)).toMatchObject({ records: [{ trace_id: "tr_dlg_1" }], malformed_lines: 1 });
   });
 
-  it("reads the union of finalize `intents_created` records from a JSONL", () => {
-    const path = join(root, "finalize.jsonl");
-    writeFileSync(path, [JSON.stringify({ intents_created: ["api/a"] }), JSON.stringify({ intents_created: ["api/b", "api/a"] }), ""].join("\n"), "utf8");
-    expect(readFinalizeCreatedIds(path)).toEqual(new Set(["api/a", "api/b"]));
+  it("missing files read as no records", () => {
+    expect(readFinalizeRecords(root)).toEqual({ records: [], malformed_lines: 0 });
+    expect(readEvidenceTraces(root)).toEqual({ records: [], malformed_lines: 0 });
   });
 
-  it("missing files read as empty sets (honest, never throws)", () => {
-    expect(readAuthorTraceIds(join(root, "nope.jsonl"))).toEqual(new Set());
-    expect(readFinalizeCreatedIds(join(root, "nope.jsonl"))).toEqual(new Set());
+  it("hashes the intent file's exact bytes", () => {
+    put(join(root, "api/a/intent.yaml"), "id: api/a\n");
+    expect(hashIntentFiles(root, ["api/a", "api/missing"])).toEqual(new Map([["api/a", sha("id: api/a\n")]]));
   });
 });
