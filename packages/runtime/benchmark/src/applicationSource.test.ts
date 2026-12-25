@@ -46,6 +46,12 @@ describe("classifyApplicationSource — the provenance-axis allowlist (D4)", () 
       "src/db/migrations/0001_add_table.sql",
       "test/app-boot.ts",
       "test/dusk-reporter.ts",
+      "dusk.config.yml",
+      "drizzle/meta/_journal.json",
+      ".claude/agents/dusk-engineer.md",
+      ".ia/intents/api/foo/unit-tests/intent.yaml",
+      "README.md",
+      "docs/design/notes.md",
     ];
     for (const path of exempt) {
       expect(classifyApplicationSource(path).classification).toBe("exempt");
@@ -55,5 +61,29 @@ describe("classifyApplicationSource — the provenance-axis allowlist (D4)", () 
   it("normalizes leading ./ and backslashes before classifying", () => {
     expect(classifyApplicationSource("./package.json").classification).toBe("exempt");
     expect(classifyApplicationSource("src\\api\\unit-tests\\x.test.ts").classification).toBe("required");
+  });
+
+  it("a sidecar takes the class of the file it decorates", () => {
+    expect(isTrailerRequired("package.json.intent")).toBe(false);
+    expect(isTrailerRequired("src/schema.json.intent")).toBe(true);
+    expect(isTrailerRequired("src/.intent")).toBe(true);
+  });
+
+  it("application code cannot borrow an exempt directory or file name", () => {
+    const laundered = [
+      "src/migrations/handler.ts",
+      "drizzle/service.ts",
+      "drizzle/nested/deep/data.json",
+      ".ia/helpers.ts",
+      ".claude/helpers/run.mjs",
+      ".env.ts",
+      "src/vitest.config.ts",
+      "src/app-boot.ts",
+      "src/globalSetup.ts",
+      "src/dusk-reporter.ts",
+      "src/README.md",
+      "docs/example.ts",
+    ];
+    for (const path of laundered) expect([path, isTrailerRequired(path)]).toEqual([path, true]);
   });
 });

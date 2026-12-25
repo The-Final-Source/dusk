@@ -154,6 +154,9 @@ importers:
       '@dusk/fixtures':
         specifier: workspace:*
         version: link:../fixtures
+      '@dusk/runtime-commit':
+        specifier: workspace:*
+        version: link:../runtime/commit
       '@dusk/runtime-short-cycle':
         specifier: workspace:*
         version: link:../runtime/short-cycle
@@ -578,6 +581,12 @@ importers:
         specifier: ^2.6.0
         version: 2.8.2
     devDependencies:
+      '@dusk/runtime-commit':
+        specifier: workspace:*
+        version: link:../commit
+      '@dusk/runtime-merge':
+        specifier: workspace:*
+        version: link:../merge
       '@dusk/runtime-verifier-test-double':
         specifier: workspace:*
         version: link:../verifier-test-double

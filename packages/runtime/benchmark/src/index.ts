@@ -36,8 +36,8 @@ export {
   DogfoodEventSchema,
   type DogfoodEvent,
 } from "./dogfood.js";
-// Phase-6 audit tooling (greenfield POC) — §5.1–5.3 primitives + the §6 PocReport
-// evaluator. Zero-model pure passes.
+// Phase-6 audit tooling (greenfield POC) — the git/trace readers, the §5.1–5.3
+// checks and the §6 PocReport evaluator. Zero-model.
 export {
   classifyApplicationSource,
   isTrailerRequired,
@@ -45,27 +45,21 @@ export {
   type SourceClass,
   type ClassifySourceResult,
 } from "./applicationSource.js";
+export { readGitHistory, type GitHistory, type HistoryCommit, type ChangedPath, type WorktreeChange } from "./gitHistory.js";
+export { readEvidenceTraces, readFinalizeRecords, type JsonlRead } from "./traceEvidence.js";
+export { REQUIRED_TRAILER_KEYS, CONDITIONAL_TRAILER_KEYS, parseTrailerBlock, type Trailer } from "./trailerBlock.js";
 export {
-  parseGitLog,
   auditTrailers,
-  hasFullTrailers,
-  GIT_LOG_FORMAT,
-  REQUIRED_TRAILER_KEYS,
-  CONDITIONAL_TRAILER_KEYS,
+  HumanActionSchema,
   HUMAN_INPUT_WHITELIST,
-  type ParsedCommit,
   type HumanAction,
   type HumanInputKind,
-  type TrailerViolation,
+  type AuditViolation,
+  type AuditViolationKind,
+  type TrailerAuditInput,
   type TrailerAuditResult,
-  type AuditInput,
 } from "./trailerAudit.js";
-export {
-  checkProvenance,
-  readAuthorTraceIds,
-  readFinalizeCreatedIds,
-  type ProvenanceViolation,
-  type ProvenanceResult,
-  type CheckProvenanceInput,
-} from "./provenanceCheck.js";
+export { checkProvenance, hashIntentFiles, type ProvenanceViolation, type ProvenanceResult, type CheckProvenanceInput } from "./provenanceCheck.js";
+export { runPyramid, type PyramidTestRunner, type PyramidRunInput } from "./pyramidRun.js";
+export { assembleExploratory, type ExploratoryInput } from "./pocExploratory.js";
 export { evaluatePoc, type PocEvaluatorInput, type PocEvaluation } from "./pocEvaluator.js";

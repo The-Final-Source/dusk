@@ -44,6 +44,7 @@
     "vitest": "^3.0.0",
     "@dusk/test-harness": "workspace:*",
     "@dusk/fixtures": "workspace:*",
-    "@dusk/runtime-short-cycle": "workspace:*"
+    "@dusk/runtime-short-cycle": "workspace:*",
+    "@dusk/runtime-commit": "workspace:*"
   }
 }

@@ -1,52 +1,71 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
-import { SubAgentTraceSchema, type Intent, type SubAgentTrace } from "@dusk/core-schema";
+import { AuthorTraceSummarySchema, type AuthorFinalizeRecord, type EvidenceTrace, type Intent } from "@dusk/core-schema";
 
 import { PYRAMID_SUFFIXES } from "./applicationSource.js";
 
 /**
- * Phase-6 §5.3 — the transcript/provenance checker (design D6; spec
- * `zero-handwritten-audit`). A ZERO-MODEL pure pass.
+ * Phase-6 §5.3 — the provenance check (design D6; spec `zero-handwritten-audit`).
+ * A ZERO-MODEL pure pass.
  *
- * `dusk_author_finalize` DESTROYS `.ia/runtime/dialogs/<id>/` (the Phase-4
- * contract), so live transcripts do not survive authoring. Provenance is
- * therefore asserted against DURABLE records: for every intent under the POC's
- * `.ia/intents/`, a correlating `role: "author"` event in `traces.jsonl` PLUS a
- * finalize `intents_created` record naming it. It also asserts the tree contains
- * ≥1 `polarity: negative` triple, ≥1 closed-vocabulary `compose: implies` intent,
- * and pyramid children at unit + integration + e2e layers.
- *
- * The CHECK logic is pure over its parsed inputs (intents map, author-trace ids,
- * finalize-created ids). The filesystem readers (`readAuthorTraceIds`,
- * `readFinalizeCreatedIds`) are thin seams onto the real POC artifacts; the unit
- * tests below drive the pure `checkProvenance` against small fixtures + an
- * orphaned-intent negative case.
+ * `dusk_author_finalize` DESTROYS `.ia/runtime/dialogs/<id>/`, so provenance rests
+ * on two durable records, joined by `dialog_id`:
+ *   - the finalize record (`.ia/observability/author-finalize.jsonl`), which names
+ *     each intent it wrote and the sha256 of the bytes; and
+ *   - the `role: "author"` trace events, whose `input_summary.dialog_id` shows the
+ *     Author actually ran in that dialog.
+ * An intent is dialog-authored when some finalize record naming it belongs to a
+ * dialog the Author ran in, AND the latest record naming it matches the file on
+ * disk. A scoped triple edit asks only mechanical questions and spawns no Author,
+ * which is why the trace may come from an earlier dialog than the latest record.
  */
 
-export type ProvenanceViolation =
-  | { kind: "orphaned_intent_no_author_trace"; intent_id: string }
-  | { kind: "orphaned_intent_no_finalize_record"; intent_id: string }
-  | { kind: "missing_negative_polarity_triple" }
-  | { kind: "missing_closed_vocab_implies" }
-  | { kind: "missing_pyramid_layer"; layer: string };
+export type ProvenanceViolation = {
+  kind:
+    | "no_intents"
+    | "unreadable_intent"
+    | "no_finalize_record"
+    | "no_author_trace"
+    | "edited_after_finalize"
+    | "missing_negative_polarity_triple"
+    | "missing_closed_vocab_implies"
+    | "missing_pyramid_layer";
+  detail: string;
+  /** Present on every violation that is about one intent. */
+  intent_id?: string;
+};
 
 export type ProvenanceResult = {
   pass: boolean;
   intents_checked: number;
-  has_negative_polarity: boolean;
-  has_closed_vocab_implies: boolean;
-  pyramid_layers_present: string[];
+  /** Intents (unreadable ones included) not proven to be dialog-authored. */
+  unproven_intent_count: number;
   violations: ProvenanceViolation[];
 };
 
 export type CheckProvenanceInput = {
-  /** The POC intent tree (id → Intent), e.g. from `loadIntentTree(...).intents`. */
+  /** The POC intent tree (id → Intent), from `loadIntentTree(...).intents`. */
   intents: Map<string, Intent>;
-  /** Intent ids that have a correlating `role: "author"` trace event. */
-  authorTracedIntentIds: Set<string>;
-  /** Intent ids named by some finalize `intents_created` record. */
-  finalizeCreatedIntentIds: Set<string>;
+  /** Ids of intent files that failed to load, from `loadIntentTree(...).failures`. */
+  unreadableIntents: string[];
+  /** Intent id → sha256 (hex) of its `intent.yaml` on disk. */
+  intentSha256: Map<string, string>;
+  /** Finalize records, oldest first. */
+  finalizeRecords: AuthorFinalizeRecord[];
+  traces: EvidenceTrace[];
 };
+
+/** Hash each intent file exactly as it is on disk. */
+export function hashIntentFiles(intentsRoot: string, ids: Iterable<string>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const id of ids) {
+    const path = join(intentsRoot, ...id.split("/"), "intent.yaml");
+    if (existsSync(path)) out.set(id, createHash("sha256").update(readFileSync(path)).digest("hex"));
+  }
+  return out;
+}
 
 /** True when any triple in the intent carries `polarity: negative` (across all groups). */
 function hasNegativeTriple(intent: Intent): boolean {
@@ -64,116 +83,50 @@ function isClosedVocabImplies(intent: Intent): boolean {
   return intent.compose === "implies" && (intent.antecedent?.length ?? 0) > 0;
 }
 
-/** The pyramid suffix this intent id ends with, if any (`unit-tests`/`integration-tests`/`e2e-tests`). */
-function pyramidLayerOf(intentId: string): string | undefined {
-  const last = intentId.split("/").pop();
-  return PYRAMID_SUFFIXES.includes(last as (typeof PYRAMID_SUFFIXES)[number]) ? last : undefined;
+/** Dialogs in which the Author model actually ran. */
+function authorDialogIds(traces: EvidenceTrace[]): Set<string> {
+  const ids = new Set<string>();
+  for (const trace of traces) {
+    if (trace.role !== "author") continue;
+    const summary = AuthorTraceSummarySchema.safeParse(trace.input_summary);
+    if (summary.success) ids.add(summary.data.dialog_id);
+  }
+  return ids;
 }
 
-/** The pure provenance check over already-parsed inputs. Deterministic, zero-model. */
+/** The pure provenance check over already-read inputs. Deterministic, zero-model. */
 export function checkProvenance(input: CheckProvenanceInput): ProvenanceResult {
   const violations: ProvenanceViolation[] = [];
+  const authored = authorDialogIds(input.traces);
   const ids = [...input.intents.keys()].sort();
 
-  for (const id of ids) {
-    if (!input.authorTracedIntentIds.has(id)) violations.push({ kind: "orphaned_intent_no_author_trace", intent_id: id });
-    if (!input.finalizeCreatedIntentIds.has(id)) violations.push({ kind: "orphaned_intent_no_finalize_record", intent_id: id });
+  if (ids.length === 0 && input.unreadableIntents.length === 0) violations.push({ kind: "no_intents", detail: "the intent tree is empty" });
+
+  for (const id of [...input.unreadableIntents].sort()) {
+    violations.push({ kind: "unreadable_intent", intent_id: id, detail: `${id} does not load as a valid intent` });
   }
+  for (const id of ids) {
+    const records = input.finalizeRecords.filter((r) => r.intents_created.includes(id));
+    if (records.length === 0) {
+      violations.push({ kind: "no_finalize_record", intent_id: id, detail: `${id} is named by no finalize record` });
+      continue;
+    }
+    if (!records.some((r) => authored.has(r.dialog_id))) {
+      violations.push({ kind: "no_author_trace", intent_id: id, detail: `${id} was finalized in ${records.map((r) => r.dialog_id).join(", ")}, but no author trace event names that dialog` });
+    }
+    const latest = records[records.length - 1];
+    if (latest.intent_sha256[id] !== input.intentSha256.get(id)) {
+      violations.push({ kind: "edited_after_finalize", intent_id: id, detail: `${id} differs from what dialog ${latest.dialog_id} wrote` });
+    }
+  }
+  const unproven = new Set(violations.flatMap((v) => (v.intent_id === undefined ? [] : [v.intent_id])));
 
   const intents = [...input.intents.values()];
-  const hasNegative = intents.some(hasNegativeTriple);
-  const hasImplies = intents.some(isClosedVocabImplies);
-  if (!hasNegative) violations.push({ kind: "missing_negative_polarity_triple" });
-  if (!hasImplies) violations.push({ kind: "missing_closed_vocab_implies" });
-
-  const layersPresent = new Set<string>();
-  for (const id of ids) {
-    const layer = pyramidLayerOf(id);
-    if (layer) layersPresent.add(layer);
-  }
-  for (const suffix of PYRAMID_SUFFIXES) {
-    if (!layersPresent.has(suffix)) violations.push({ kind: "missing_pyramid_layer", layer: suffix });
+  if (!intents.some(hasNegativeTriple)) violations.push({ kind: "missing_negative_polarity_triple", detail: "no intent has a polarity: negative triple" });
+  if (!intents.some(isClosedVocabImplies)) violations.push({ kind: "missing_closed_vocab_implies", detail: "no intent is a compose: implies with an antecedent" });
+  for (const layer of PYRAMID_SUFFIXES) {
+    if (!ids.some((id) => id.endsWith(`/${layer}`))) violations.push({ kind: "missing_pyramid_layer", detail: `no intent has a ${layer} child` });
   }
 
-  return {
-    pass: violations.length === 0,
-    intents_checked: ids.length,
-    has_negative_polarity: hasNegative,
-    has_closed_vocab_implies: hasImplies,
-    pyramid_layers_present: [...layersPresent].sort(),
-    violations,
-  };
-}
-
-/**
- * Read intent ids that carry a `role: "author"` trace event from a POC
- * `traces.jsonl`. The author trace records the authored intent ids in its
- * `output_summary.intents_created` (an array of intent paths). Tolerant: any
- * string-array field named `intents_created` / `intent_ids`, plus a single
- * `intent_id`, is harvested, so the checker correlates regardless of which the
- * runtime populated.
- */
-export function readAuthorTraceIds(tracesPath: string): Set<string> {
-  const ids = new Set<string>();
-  let raw: string;
-  try {
-    raw = readFileSync(tracesPath, "utf8");
-  } catch {
-    return ids;
-  }
-  for (const line of raw.split("\n")) {
-    if (line.trim().length === 0) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const trace = SubAgentTraceSchema.safeParse(parsed);
-    if (!trace.success || trace.data.role !== "author") continue;
-    collectIntentIds(trace.data, ids);
-  }
-  return ids;
-}
-
-/** Harvest authored intent ids from an author trace's summaries (tolerant of field naming). */
-function collectIntentIds(trace: SubAgentTrace, into: Set<string>): void {
-  const summaries = [trace.output_summary, trace.input_summary].filter((s): s is Record<string, unknown> => s !== undefined);
-  for (const summary of summaries) {
-    for (const key of ["intents_created", "intent_ids", "intents"]) {
-      const value = summary[key];
-      if (Array.isArray(value)) for (const v of value) if (typeof v === "string") into.add(v);
-    }
-    const single = summary["intent_id"];
-    if (typeof single === "string") into.add(single);
-  }
-}
-
-/**
- * Read the union of intent ids named across finalize `intents_created` records.
- * Accepts a JSONL of `{ intents_created: string[] }` objects (the
- * `FinalizeResult` shape) — the durable finalize record the POC build persists.
- */
-export function readFinalizeCreatedIds(finalizeRecordsPath: string): Set<string> {
-  const ids = new Set<string>();
-  let raw: string;
-  try {
-    raw = readFileSync(finalizeRecordsPath, "utf8");
-  } catch {
-    return ids;
-  }
-  for (const line of raw.split("\n")) {
-    if (line.trim().length === 0) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (parsed && typeof parsed === "object" && "intents_created" in parsed) {
-      const created = (parsed as { intents_created: unknown }).intents_created;
-      if (Array.isArray(created)) for (const v of created) if (typeof v === "string") ids.add(v);
-    }
-  }
-  return ids;
+  return { pass: violations.length === 0, intents_checked: ids.length, unproven_intent_count: unproven.size, violations };
 }
