@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { BEAD_ID_RE } from "@dusk/core-schema";
 
+import { changedPaths } from "./workspace.js";
 import { removeWorktree } from "./worktree.js";
 
 /**
@@ -45,11 +46,13 @@ function duskBranches(repoDir: string): string[] {
 export type CleanupResult = { reaped: string[]; kept: Array<{ branch: string; reason: string }> };
 
 /** Why a bead's worktree/branch still holds something the operator may want, or null when it is safe to delete. */
-function reasonToKeep(repoDir: string, branch: string, paused: Set<string>): string | null {
+function reasonToKeep(repoDir: string, branch: string, paused: Set<string>, worktreePath?: string): string | null {
   const beadId = branch.slice("dusk/".length);
   if (paused.has(beadId)) return `a paused bead resumes in it (\`dusk implement --resume\`)`;
   const ahead = Number(git(repoDir, ["rev-list", "--count", `HEAD..${branch}`]));
-  return ahead > 0 ? `${ahead} commit(s) not merged into the current branch` : null;
+  if (ahead > 0) return `${ahead} commit(s) not merged into the current branch`;
+  const drafted = worktreePath && existsSync(worktreePath) ? changedPaths(worktreePath).length : 0;
+  return drafted > 0 ? `${drafted} uncommitted file(s) in ${worktreePath}` : null;
 }
 
 /** Worktree beads that a freeze-state.json resume record points at. */
@@ -72,20 +75,20 @@ function pausedWorktreeBeads(repoDir: string): Set<string> {
 }
 
 /**
- * Reap orphaned `dusk/<bead-id>` worktrees + branches. Resumable beads and
- * unmerged commits are kept (and reported) unless `force` is given.
+ * Reap orphaned `dusk/<bead-id>` worktrees + branches. Resumable beads, unmerged
+ * commits and uncommitted files are kept (and reported) unless `force` is given.
  */
 export function cleanupOrphanWorktrees(repoDir: string, options: { force?: boolean } = {}): CleanupResult {
   const reaped = new Set<string>();
   const kept: CleanupResult["kept"] = [];
   const paused = pausedWorktreeBeads(repoDir);
-  const keep = (branch: string): boolean => {
-    const reason = options.force ? null : reasonToKeep(repoDir, branch, paused);
+  const keep = (branch: string, worktreePath?: string): boolean => {
+    const reason = options.force ? null : reasonToKeep(repoDir, branch, paused, worktreePath);
     if (reason) kept.push({ branch, reason });
     return reason !== null;
   };
   for (const block of parseWorktrees(repoDir)) {
-    if (block.branch && isDuskBranch(block.branch) && !keep(block.branch)) {
+    if (block.branch && isDuskBranch(block.branch) && !keep(block.branch, block.path)) {
       const beadId = block.branch.slice("dusk/".length);
       removeWorktree(repoDir, beadId);
       reaped.add(block.branch);

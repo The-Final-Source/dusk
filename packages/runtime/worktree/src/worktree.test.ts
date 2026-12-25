@@ -109,6 +109,13 @@ describe("4.2 — dusk doctor --cleanup-worktrees reaps orphans, idempotent", ()
     expect(mg.worktreePaths()).toHaveLength(0);
   });
 
+  test("an uncommitted draft is kept and named, unless forced", () => {
+    const draft = mg.createWorktree();
+    writeFileSync(join(draft.path, "draft.ts"), "export const draft = 1;\n");
+    expect(cleanupOrphanWorktrees(mg.repoDir)).toMatchObject({ reaped: [], kept: [{ branch: draft.branch, reason: expect.stringContaining("1 uncommitted file(s)") }] });
+    expect(cleanupOrphanWorktrees(mg.repoDir, { force: true }).reaped).toEqual([draft.branch]);
+  });
+
   test("newBeadId formats App. D.8 ids", () => {
     expect(newBeadId({ now: () => Date.parse("2026-06-10T12:30:45.000Z") }, 7)).toBe("bd_20260610123045007");
   });
