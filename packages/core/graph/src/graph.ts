@@ -61,13 +61,16 @@ export function buildIntentGraph(intents: Map<string, Intent>): IntentGraph {
 
 export type CycleReport = { hasCycle: boolean; cycles: string[][] };
 
-/** Detect cycles over `relates_to` edges of ANY kind (targets that resolve to known intents). */
-export function detectRelatesToCycles(intents: Map<string, Intent>): CycleReport {
+/** The kinds that impose an order. Mutual `sibling` or `conflicts` edges are symmetric facts, not cycles to fix. */
+export const ORDERING_RELATES_TO_KINDS: readonly RelatesToKind[] = ["parent", "implies", "supersedes"];
+
+/** Detect cycles over `relates_to` edges, of ANY kind unless `kinds` narrows them (targets that resolve to known intents). */
+export function detectRelatesToCycles(intents: Map<string, Intent>, kinds?: readonly RelatesToKind[]): CycleReport {
   const adjacency = new Map<string, string[]>();
   for (const [id, intent] of intents) {
     adjacency.set(
       id,
-      (intent.relates_to ?? []).map((edge) => edge.target).filter((target) => intents.has(target)),
+      (intent.relates_to ?? []).filter((edge) => !kinds || kinds.includes(edge.kind)).map((edge) => edge.target).filter((target) => intents.has(target)),
     );
   }
   const cycles: string[][] = [];

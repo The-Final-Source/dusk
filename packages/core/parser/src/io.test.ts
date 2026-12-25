@@ -3,6 +3,21 @@ import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import {
+  ANTECEDENT_PREDICATES,
+  AntecedentTripleSchema,
+  COMPOSE_RULES,
+  FIXED_QUANTIFIERS,
+  IntentSchema,
+  OBLIGATIONS,
+  POLARITIES,
+  RELATES_TO_KINDS,
+  TripleSchema,
+  VERIFY_CHANNELS,
+  type Intent,
+} from "@dusk/core-schema";
+import { parse as parseYaml } from "yaml";
+
 import { atomicWriteFile, readIntentFile, serializeIntent, writeIntentFile } from "./io.js";
 
 const YAML_INTENT = `schema_version: 2
@@ -53,6 +68,56 @@ describe("intent file round-trip (P1-T2)", () => {
 
     const yaml = serializeIntent(first.intent);
     expect(yaml.indexOf("query-param")).toBeLessThan(yaml.indexOf("return-payload"));
+  });
+});
+
+/** A value for every field of a triple, drawn from strings YAML is apt to mangle. */
+const HOSTILE = ["yes", "null", "007", "a: b # c", "- x", "'q' \"d\"", "two\nlines\n", " padded ", "x".repeat(200), "[a, b]", "ünï → 🙂", "*ref &a !t %"];
+const pick = <T,>(xs: readonly T[], n: number): T => xs[n % xs.length];
+
+describe("serializeIntent is lossless over every schema field", () => {
+  /** Case `n` of a deterministic sweep; each optional field is both present and absent across cases. */
+  const tripleOf = (id: string, n: number) => ({
+    id,
+    subject: pick(HOSTILE, n),
+    predicate: pick(HOSTILE, n + 5),
+    object: pick(HOSTILE, n + 7),
+    polarity: pick(POLARITIES, n),
+    ...(n % 2 ? { quantifier: pick([...FIXED_QUANTIFIERS, "at-most-3"], n) } : {}),
+    ...(n % 3 ? { scope: pick(HOSTILE, n + 3) } : {}),
+    ...(n % 4 ? { verify: pick(VERIFY_CHANNELS, n) } : {}),
+  });
+  const intentOf = (n: number): Intent => {
+    const compose = pick(COMPOSE_RULES, n);
+    const antecedent = { id: "w", subject: pick(HOSTILE, n), predicate: pick(ANTECEDENT_PREDICATES, n), object: "api/write[a]", polarity: pick(POLARITIES, n) };
+    return IntentSchema.parse({
+      id: "api/x",
+      description: pick(HOSTILE, n + 1),
+      obligation: pick(OBLIGATIONS, n),
+      compose,
+      ...(compose === "implies" ? { antecedent: [antecedent], consequent: [tripleOf("a", n), tripleOf("b", n + 1)] } : { triples: [tripleOf("a", n), tripleOf("b", n + 1)] }),
+      relates_to: RELATES_TO_KINDS.slice(0, n % 6).map((kind) => ({ kind, target: "api/y" })),
+    });
+  };
+  const cases = Array.from({ length: 240 }, (_, n) => intentOf(n));
+
+  test("parse(serialize(intent)) equals the intent", () => {
+    for (const intent of cases) expect(IntentSchema.parse(parseYaml(serializeIntent(intent)))).toEqual(intent);
+  });
+
+  test("the sweep really sets every field the schema declares", () => {
+    const seen = new Set<string>();
+    for (const i of cases) {
+      for (const k of Object.keys(i)) seen.add(k);
+      for (const t of [...(i.triples ?? []), ...(i.consequent ?? [])]) for (const k of Object.keys(t)) seen.add(`triple.${k}`);
+      for (const t of i.antecedent ?? []) for (const k of Object.keys(t)) seen.add(`antecedent.${k}`);
+    }
+    const declared = [
+      ...Object.keys(IntentSchema.innerType().shape),
+      ...Object.keys(TripleSchema.shape).map((k) => `triple.${k}`),
+      ...Object.keys(AntecedentTripleSchema.shape).map((k) => `antecedent.${k}`),
+    ];
+    expect([...seen].sort()).toEqual(declared.sort());
   });
 });
 
