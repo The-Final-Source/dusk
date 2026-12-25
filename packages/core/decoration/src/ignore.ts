@@ -21,6 +21,8 @@ export const DEFAULT_DECORATION_IGNORE: readonly string[] = [
   "**/build/**",
   "**/coverage/**",
   "**/*.lock",
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
   // secrets
   ".env*",
 ];

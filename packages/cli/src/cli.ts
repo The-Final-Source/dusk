@@ -51,7 +51,7 @@ const HELP_TEXT: Record<string, string> = {
 };
 
 const DOCTOR_HELP =
-  "dusk doctor [--check-hook [--repair] | --static-analysis [--strict-unknowns] [path] | --cleanup-worktrees | --gc-implement-checkpoints | --gc-dialogs]\n  --check-hook                 verify the PreToolUse gate is installed (--repair to fix)\n  --static-analysis [path]     decoration-erosion drift report (S ⊄ D + conflicts-pair co-decoration\n                               + per-file decoration-density baseline); conservative by default —\n                               uninstrumented callees contribute the empty intent set\n  --strict-unknowns            additionally surface uninstrumented callees as the distinct\n                               undecorated_callee finding class\n  --cleanup-worktrees          reap orphaned dusk/<bead-id> worktrees (idempotent)\n  --gc-implement-checkpoints   reap pause/resume checkpoints older than 24h\n  --gc-dialogs                 reap dialog directories older than 24h\n  Example: dusk doctor --static-analysis packages/shared\n  Example: dusk doctor --static-analysis --strict-unknowns\n  Example: dusk doctor --cleanup-worktrees\n";
+  "dusk doctor [--check-hook [--repair] | --static-analysis [--strict-unknowns] [path] | --cleanup-worktrees | --gc-implement-checkpoints | --gc-dialogs]\n  --check-hook                 verify the PreToolUse gate is installed (--repair to fix)\n  --static-analysis [path]     decoration-erosion drift report (S ⊄ D + conflicts-pair co-decoration\n                               + per-file decoration-density baseline); conservative by default —\n                               uninstrumented callees contribute the empty intent set\n  --strict-unknowns            additionally surface uninstrumented callees as the distinct\n                               undecorated_callee finding class\n  --cleanup-worktrees          reap orphaned dusk/<bead-id> worktrees (idempotent); worktrees with\n                               unlanded work are kept unless --force\n  --gc-implement-checkpoints   reap pause/resume checkpoints older than 24h\n  --gc-dialogs                 reap dialog directories older than 24h\n  Example: dusk doctor --static-analysis packages/shared\n  Example: dusk doctor --static-analysis --strict-unknowns\n  Example: dusk doctor --cleanup-worktrees\n";
 
 const wantsHelp = (args: string[]): boolean => args.includes("--help") || args.includes("-h");
 
@@ -175,7 +175,7 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
         return result.exitCode;
       }
       if (rest.includes("--cleanup-worktrees")) {
-        const result = cleanupWorktreesCommand(root);
+        const result = cleanupWorktreesCommand(root, { force: rest.includes("--force") });
         process.stdout.write(result.text);
         return result.exitCode;
       }

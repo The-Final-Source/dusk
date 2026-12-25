@@ -9,10 +9,11 @@ import { gcDialogs } from "@dusk/runtime-author";
 
 export type Clock = { now: () => number };
 
-/** `dusk doctor --cleanup-worktrees` — reap orphaned `dusk/<bead-id>` worktrees. */
-export function cleanupWorktreesCommand(root: string): { text: string; exitCode: number } {
-  const reaped = cleanupOrphanWorktrees(root);
-  return { text: reaped.map((b) => `reaped worktree ${b}\n`).join(""), exitCode: 0 };
+/** `dusk doctor --cleanup-worktrees [--force]` — reap orphaned `dusk/<bead-id>` worktrees; ones holding work are kept unless forced. */
+export function cleanupWorktreesCommand(root: string, opts: { force?: boolean } = {}): { text: string; exitCode: number } {
+  const { reaped, kept } = cleanupOrphanWorktrees(root, opts);
+  const lines = [...reaped.map((b) => `reaped worktree ${b}`), ...kept.map((k) => `kept worktree ${k.branch}: ${k.reason} (--force to discard it)`)];
+  return { text: lines.map((l) => `${l}\n`).join(""), exitCode: 0 };
 }
 
 /** `dusk doctor --gc-implement-checkpoints` — reap checkpoints older than 24h. */
