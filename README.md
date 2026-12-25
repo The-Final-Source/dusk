@@ -1,94 +1,91 @@
-# trpc-template
+# Dusk
 
-Full-stack TypeScript monorepo template for personal projects, designed to go from `init.sh` to deployed on a self-hosted Kubernetes cluster in one push.
+Dusk turns architectural intent into code you can check. You describe what a system must do as small structured **intents**. Agents write the code, every line names the intent it serves, and an independent Verifier judges each claim before anything is committed.
 
-## Stack
+- **Intents** are YAML files under `.ia/intents/`. Each holds clauses (subject, predicate, object) that can be judged one by one.
+- **Decorations** link code to intents: `// @intent notifications/create [stores-valid-notification]`. A write gate refuses code that carries none.
+- **The pipeline** drafts, gates, verifies, tests and commits one intent at a time, in its own git worktree. Each commit's trailers name the verdict that justified it.
 
-- **API**: tRPC + Express, Drizzle ORM (PostgreSQL), Auth0 JWT validation
-- **Web**: Vue 3 + Vite, tRPC client (end-to-end type safety), Auth0 SPA SDK
-- **Shared**: Zod schemas used by both API and Web (single source of truth for types)
-- **Infra**: Docker, Kubernetes (self-hosted Mac mini), GitHub Actions CI/CD
+The design is in [the RFC](docs/rfcs/001-mvp-rfc/intent-architecture-proposal.md); the current behaviour is specified in [`openspec/specs/`](openspec/specs/).
 
-## How It Works
+## Install
 
-```
-packages/
-  shared/    Zod schemas -> exported types used everywhere
-  api/       tRPC backend -> consumes schemas as .input() validators
-  web/       Vue frontend -> gets full type inference via AppRouter type
-```
+Dusk needs Node 20 or later, git, and the [Claude Code CLI](https://code.claude.com/docs) signed in. It runs on your Claude Code login; no API key is needed.
 
-Types flow from shared Zod schemas through tRPC procedures to the frontend with zero codegen. Change a schema and TypeScript catches mismatches everywhere.
-
-## Creating a New Project
+Dusk is not on the npm registry. Build the package from this repository and install it in your project:
 
 ```bash
-gh repo create tylersmith-art/my-app --template tylersmith-art/trpc-template --clone --private
-cd my-app
-./scripts/init.sh my-app
+pnpm install && pnpm build
+node packages/cli/scripts/bundle.mjs      # prints the path of the tarball
+
+cd /path/to/your-project
+npm install --save-dev /path/to/dusk-cli-<version>.tgz
+npx dusk init
+npx dusk doctor
 ```
 
-The init script handles everything:
-1. Replaces `@dusk/` placeholders with `@my-app/` across all source files, Dockerfiles, and manifests
-2. Generates a strong database password
-3. Creates `.env` files (local dev + deployment)
-4. Ensures deployment env files are at `~/envs/` on the deployment server
-5. Adds the project domain to the shared Auth0 SPA allowed URLs
-6. Creates a GoDaddy DNS A record for `my-app.tylermakes.art`
-7. Adds a `template` git remote for pulling future updates
+`dusk init` adds the agents and skills, the write gate and the MCP server. Files you already have are kept, and JSON settings are merged. Commit the result, then restart Claude Code.
 
-Then start locally:
+## Use
 
 ```bash
-docker compose up -d     # PostgreSQL
-pnpm install
-pnpm db:generate         # Generate migration files from schema
-pnpm db:migrate          # Apply migrations
-pnpm dev                 # API on :3001, Web on :3000
+npx dusk author "cursor pagination for the notifications list"   # a dialog that drafts intents
+npx dusk author --continue <dialog-id> "confirm"
+npx dusk author --finalize <dialog-id>
+git add .ia/intents && git commit -m "intents: pagination"
+
+npx dusk implement "add the notifications list" --scope notifications/list
 ```
 
-## Deployment
+In Claude Code, `/dusk-author` runs the same dialog, and the `dusk_*` tools do everything the CLI does.
 
-Push to `main` and three GitHub Actions workflows handle the rest:
+`dusk implement` prints each step as it goes. If it stops, it says why, what landed, and the command to continue. Ctrl-C stops it at a point where it can be resumed.
 
-| Workflow | Triggers on | What it does |
-|----------|------------|--------------|
-| `deploy-infra` | `.k8s/**` | Creates postgres secret, deploys PostgreSQL |
-| `deploy-api` | `packages/api/**`, `packages/shared/**` | Builds API image, creates API secret, deploys API |
-| `deploy-web` | `packages/web/**`, `packages/shared/**` | Builds web image with VITE_ env vars baked in, deploys web |
+| Command | What it does |
+|---|---|
+| `dusk validate [scope]` | Check the intents: schema, references, cycles, rules that can never apply |
+| `dusk verify <path or scope>` | Ask the Verifier whether the code satisfies its intents |
+| `dusk inspect <intent>` | Show who claims an intent and which clauses are satisfied |
+| `dusk doctor` | Check the installation, every decoration and the gate |
+| `dusk doctor --static-analysis` | Find code that calls into intents it does not declare |
+| `dusk audit --poc <root>` | Audit a project built entirely through Dusk |
 
-The API deployment includes an init container that waits for PostgreSQL to be ready before starting, so the first deploy works without crash loops.
+`dusk <command> --help` describes the rest.
 
-All workflows run on a self-hosted GitHub Actions runner on the Mac mini. Docker images are built locally (no registry), and Kubernetes pulls them with `imagePullPolicy: Never`.
+### Configure tests and checks
 
-## Push Notifications
+Dusk runs Vitest by default. In `dusk.config.yml` you can name another command and the checks that must pass before a commit:
 
-The template includes a complete notification system: mobile push (via Expo), in-app toasts, and a paginated notification history view in both web and mobile.
+```yaml
+test_runner:
+  checks:
+    - [npx, tsc, --noEmit]
+    - [npx, vitest, run]
+```
 
-**Without any setup**, notifications work in development mode — the console adapter logs push events and in-app toasts + notification history work fully via real-time sync.
+### Know before you start
 
-**To enable real push delivery**, the first time you run init.sh it will prompt for shared push credentials (Expo token, APNs key). These are saved alongside your Auth0 and GoDaddy credentials and reused for all future projects.
+- Agents run on your machine with your permissions. They can edit files only; the gate rejects edits to `.ia/`, `.claude/` and `dusk.config.yml`. Your test command runs the code they wrote.
+- The Verifier is a model. Its verdicts are judgements, not proofs; tests and project checks are what catch a wrong one.
+- Beads of one request run one after another, not in parallel.
 
-Only `google-services.json` is per-app — pass it per project:
+## This repository
+
+A pnpm and Turborepo monorepo.
+
+| Path | Contents |
+|---|---|
+| `packages/cli` | The `dusk` command, and the agents and skills it installs |
+| `packages/core/*` | Intent schemas, parser, graph, decoration scanner and derived index |
+| `packages/runtime/*` | Author dialog, decomposer, pipeline cycles, verifier, test runner, commit and merge, benchmark and audit |
+| `packages/delivery/*` | The MCP server and the PreToolUse write gate |
+| `packages/intents` | Canonical intents to copy from |
+| `packages/fixtures` | Seeded violations and the worked example used to measure the Verifier |
+| `packages/{api,web,hooks,mobile,shared}` | The companion platform app: tRPC API, React web, Expo mobile. See [SETUP.md](SETUP.md) |
 
 ```bash
-./scripts/init.sh my-app --google-services-path "/path/to/google-services.json"
+pnpm build
+pnpm typecheck
+pnpm test                # no model calls
+pnpm test:correctness    # also runs the suites that call the real model
 ```
-
-Prerequisites (one-time):
-1. An **Apple Developer Account** with an APNs key (.p8 file)
-2. A **Google Firebase project** with `google-services.json` (per-app)
-3. An **Expo account** with an access token
-
-When push credentials aren't configured, init.sh skips gracefully — the console adapter logs notifications and in-app toasts still work. See [`.praxis/features/notifications.md`](.praxis/features/notifications.md) for the full guide.
-
-## Pulling Template Updates
-
-```bash
-git fetch template
-git merge template/main
-```
-
-## Full Setup Guide
-
-See [SETUP.md](SETUP.md) for detailed instructions including Auth0, GoDaddy, and server configuration.

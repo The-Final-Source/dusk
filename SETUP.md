@@ -1,6 +1,6 @@
 # Setup Guide
 
-Full-stack TypeScript template: **tRPC + Vue 3 + Drizzle ORM + Auth0**
+Setup for the companion platform app (`packages/{api,web,hooks,mobile,shared}`): **tRPC + React 19 + Drizzle ORM + Auth0**. The `dusk` command needs none of this; see [README.md](README.md).
 
 ## Prerequisites
 
@@ -134,7 +134,7 @@ Open http://localhost:3000
 packages/
   shared/    Zod schemas shared by API and Web (source of truth for types)
   api/       tRPC + Express backend, Drizzle ORM, Auth0 JWT validation
-  web/       Vue 3 + Vite frontend, tRPC client, Auth0 SPA SDK
+  web/       React 19 + Vite frontend, tRPC client, Auth0 React SDK
 ```
 
 ## How Types Flow
@@ -210,11 +210,11 @@ export const appRouter = router({
 ### 4. Use it in the frontend
 
 ```typescript
-// In any Vue component
-import { trpc } from "../lib/trpc.js";
+// In any React component
+import { trpc } from "@dusk/hooks";
 
-const posts = await trpc.post.list.query();              // fully typed
-await trpc.post.create.mutate({ title: "Hi", content: "..." }); // validated + typed
+const posts = trpc.post.list.useQuery();       // fully typed
+const createPost = trpc.post.create.useMutation(); // validated + typed
 ```
 
 ---
