@@ -183,7 +183,10 @@ describe.skipIf(!RUN_CORRECTNESS)("author flow — real model (temperature 0, N=
     for (let i = 0; i < N; i += 1) {
       const repo = createTempRepo({ git: false });
       const runtime = makeRealRuntime(repo);
-      const ok = await driveToCommit(runtime, repo, "if an endpoint is decorated api/write-endpoint, it must validate an idempotency key");
+      const ok = await driveToCommit(runtime, repo, "if an endpoint is decorated api/write-endpoint, it must validate an idempotency key", {
+        // The tree is empty, so the Author asks where the marker comes from; the person who asked for a condition wants one.
+        onTension: "draft api/write-endpoint in this dialog as well and keep the idempotency rule separate, conditional on it; author any stack or bootstrap intents separately",
+      });
       if (ok) {
         const created = findCreated(repo);
         const implied = created
@@ -201,18 +204,21 @@ describe.skipIf(!RUN_CORRECTNESS)("author flow — real model (temperature 0, N=
   }, 900_000);
 });
 
+type Answers = { onTension: string };
+const DEFAULT_ANSWERS: Answers = { onTension: "fold the new behavior into the most specific existing intent" };
+
 /** Drive a full dialog to finalize; returns true when intents committed.
  *  Transport throws return false (the attempt is consumed, per protocol). */
-async function driveToCommit(runtime: AuthorRuntime, repo: TempRepo, request: string): Promise<boolean> {
+async function driveToCommit(runtime: AuthorRuntime, repo: TempRepo, request: string, answers: Answers = DEFAULT_ANSWERS): Promise<boolean> {
   try {
-    return await driveToCommitInner(runtime, repo, request);
+    return await driveToCommitInner(runtime, repo, request, answers);
   } catch (error) {
     if (!isTransportError(error)) throw error; // bugs fail loudly; transport consumes the attempt
     return false;
   }
 }
 
-async function driveToCommitInner(runtime: AuthorRuntime, repo: TempRepo, request: string): Promise<boolean> {
+async function driveToCommitInner(runtime: AuthorRuntime, repo: TempRepo, request: string, answers: Answers): Promise<boolean> {
   const started = await runtime.start({ request });
   if (!started.success) return false;
   const id = started.value.dialog_id;
@@ -223,7 +229,7 @@ async function driveToCommitInner(runtime: AuthorRuntime, repo: TempRepo, reques
     if ("finalize_ready" in result.value) break;
     const stage = result.value.stage;
     if (stage === 2) {
-      result = await runtime.continue({ dialog_id: id, response: "fold the new behavior into the most specific existing intent" });
+      result = await runtime.continue({ dialog_id: id, response: answers.onTension });
     } else if (stage === 3) {
       result = await runtime.continue({ dialog_id: id, response: "accept", payload: { kind: "accept_practice_proposal" } });
     } else if (stage === 4 || stage === "4.5") {
