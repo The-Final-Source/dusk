@@ -106,8 +106,11 @@ async function authorIntent(request: string): Promise<unknown> {
     5: { response: "confirm" },
   };
   let last = started;
+  let picked = false;
   for (let turn = 0; turn < 8 && !last.value.finalize_ready; turn += 1) {
-    last = await call("dusk_author_continue", { dialog_id, ...answers[last.value.stage as number] });
+    const stage = last.value.stage as number;
+    last = await call("dusk_author_continue", { dialog_id, ...(stage === 4 && picked ? { response: "yes" } : answers[stage]) }); // Stage 4: pick layers, then confirm the drafts
+    picked ||= stage === 4;
     expect(last.isError).toBe(false);
   }
   expect(last.value).toMatchObject({ finalize_ready: true });
