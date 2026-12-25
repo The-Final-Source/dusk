@@ -18,7 +18,7 @@ import { describe, expect, test } from "vitest";
  * deterministic suite (pre-registered protocol: N=3, threshold ≥2/3).
  */
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-5-6";
 const N = 3;
 
 const failingTripleSet = (v: Verdict): string[] => v.per_triple.filter((t) => t.focal_verdict === "fail").map((t) => t.triple_id).sort();

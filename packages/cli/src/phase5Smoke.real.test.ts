@@ -30,7 +30,7 @@ import { runStaticAnalysis } from "./doctorStaticAnalysis.js";
  * and fixtures). Archival pre-requisite.
  */
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-5-6";
 const TIMEOUT = 6 * 60 * 60 * 1000;
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));

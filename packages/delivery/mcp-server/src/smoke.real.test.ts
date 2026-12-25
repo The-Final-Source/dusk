@@ -22,7 +22,7 @@ import { createDuskMcpServer } from "./server.js";
  *    low_confidence, and fails the implies consequent with antecedent true.
  */
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-5-6";
 
 const SENTINEL = "SMOKE-DIAGNOSIS-do-not-leak-7c1f";
 
@@ -41,7 +41,7 @@ describe("phase-landing spawn audit — Verifier is fresh (memory: none, no diag
     try {
       repo.write(
         ".claude/agents/dusk-verifier.md",
-        "---\ndusk_role_version: 2\nname: dusk-verifier\ndescription: v\ntools: [Read]\nmemory: none\nskills: []\nmodel: claude-sonnet-4-6\n---\n\n# Verifier\nBODY",
+        "---\ndusk_role_version: 2\nname: dusk-verifier\ndescription: v\ntools: [Read]\nmemory: none\nskills: []\nmodel: claude-sonnet-5-6\n---\n\n# Verifier\nBODY",
       );
       repo.write(".ia/runtime/beads/bd_1/engineer.md", `---\nbead_id: bd_1\nrole: engineer\nlast_iter: 5\nlast_compacted_at_iter: 0\n---\n\n## Current diagnosis\n${SENTINEL}\n`);
 

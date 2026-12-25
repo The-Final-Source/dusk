@@ -1,5 +1,20 @@
 ## ADDED Requirements
 
+### Requirement: An antecedent binds to every claiming declaration, never to an LLM guess
+
+The antecedent's subject SHALL bind to one unit at a time: each declaration that focally claims the `implies` intent. Several claiming declarations are several bindings, not an ambiguity. The consequent SHALL be required when the antecedent holds for ANY of them and waived only when it holds for none. When NO declaration claims the intent there is nothing to bind to, and the Verdict SHALL be a reject whose rationale names the decorator to add. No branch SHALL fall back to LLM judgement or to a vacuous accept. (RFC §3.2.1, §4.6; design D4; Plan P2-T7b.)
+
+#### Scenario: Several claiming declarations are each bound
+
+- **WHEN** two endpoints claim `api/idempotency-on-writes` and one of them is decorated `api/write-endpoint`
+- **THEN** the antecedent holds and the consequents are judged
+- **AND** the trace stream records zero LLM calls in the antecedent phase
+
+#### Scenario: An unclaimed implies intent is rejected without a model call
+
+- **WHEN** no declaration claims the intent
+- **THEN** the Verdict is `reject`, its rationale names the missing `@intent` decorator, and no LLM call is made
+
 ### Requirement: Unclaimed triples are settled without the model
 
 A triple that no focal claim covers SHALL get `focal_verdict: "fail"` with a rationale that names the decorator to add, and SHALL NOT be sent to the model. Two cases differ: a `polarity: negative` triple describes something that is absent, so it SHALL be judged on all the code the intent claims; and under `compose: none` an unclaimed triple SHALL be judged by the model, since a failure there would count in the intent's favour. (RFC §4.6.)
@@ -88,17 +103,10 @@ Evidence SHALL be capped at `dusk.config.yml > verifier_evidence_max_lines` (def
 - **WHEN** one line per claim already exceeds `verifier_evidence_max_lines`
 - **THEN** the procedure returns `DuskError { kind: "verifier_evidence_too_large" }` and does not call the LLM
 
+## REMOVED Requirements
+
 ### Requirement: Ambiguous antecedent is a structural error, never an LLM fallback
 
-The antecedent's subject SHALL bind to one unit at a time: each declaration that focally claims the `implies` intent. Several claiming declarations are several bindings, not an ambiguity. The consequent SHALL be required when the antecedent holds for ANY of them and waived only when it holds for none. When NO declaration claims the intent there is nothing to bind to, and the Verdict SHALL be a reject whose rationale names the decorator to add. No branch SHALL fall back to LLM judgement or to a vacuous accept. (RFC §3.2.1, §4.6; design D4; Plan P2-T7b.)
+**Reason**: It treated a rule claimed by several declarations as an error, although one rule normally applies to several endpoints.
 
-#### Scenario: Several claiming declarations are each bound
-
-- **WHEN** two endpoints claim `api/idempotency-on-writes` and one of them is decorated `api/write-endpoint`
-- **THEN** the antecedent holds and the consequents are judged
-- **AND** the trace stream records zero LLM calls in the antecedent phase
-
-#### Scenario: An unclaimed implies intent is rejected without a model call
-
-- **WHEN** no declaration claims the intent
-- **THEN** the Verdict is `reject`, its rationale names the missing `@intent` decorator, and no LLM call is made
+**Migration**: None needed. Such intents are now judged once per claiming declaration.

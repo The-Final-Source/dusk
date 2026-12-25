@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildDerivedIndex, type DerivedIndex } from "@dusk/core-index";
@@ -27,7 +28,7 @@ import { describe, expect, test } from "vitest";
  */
 
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-5-6";
 const N = 3;
 const THRESHOLD = 2;
 
@@ -37,7 +38,7 @@ const cliAssets = join(here, "..", "..", "..", "cli", "assets");
 const PRIMARY_REQUEST = `${UNAUTHORED_INTENT_REQUEST}. The encode function must NEVER emit an offset-based fallback token. Also author a conditional companion intent: if an endpoint is decorated api/pagination/cursor-only, it must sign its cursor tokens.`;
 
 const role = (slug: string, memory: string): string =>
-  ["---", "dusk_role_version: 2", `name: dusk-${slug}`, "description: t", "tools: [Read, Edit]", `memory: ${memory}`, "skills: []", "model: claude-sonnet-4-6", "---", "", `# ${slug}`, ""].join("\n");
+  ["---", "dusk_role_version: 2", `name: dusk-${slug}`, "description: t", "tools: [Read, Edit]", `memory: ${memory}`, "skills: []", "model: claude-sonnet-5-6", "---", "", `# ${slug}`, ""].join("\n");
 
 function buildRealAuthorRuntime(repoDir: string): AuthorRuntime {
   const client = claudeCodeModelClient({ model: MODEL });
@@ -69,7 +70,8 @@ function buildRealAuthorRuntime(repoDir: string): AuthorRuntime {
   });
 }
 
-async function runPrimaryOnce(iteration: number): Promise<boolean> {
+/** Null when the scenario held; otherwise what stopped it. */
+async function runPrimaryOnce(iteration: number): Promise<string | null> {
   const session = `p4-primary-${iteration}`;
   const resumeSession = `${session}-resume`;
   clearSnapshot(session);
@@ -90,12 +92,22 @@ async function runPrimaryOnce(iteration: number): Promise<boolean> {
     seed(".ia/intents/api/pagination/cursor-only/intent.yaml", CURSOR_PARENT_YAML);
     seed(".ia/intents/api/pagination/cursor-only/cursor-decode/intent.yaml", CURSOR_DECODE_YAML);
 
+    // dusk implement works from commits, so intents have to be committed first, as a user would.
+    const commitIntents = (): void => {
+      execFileSync("git", ["add", ".ia/intents"], { cwd: mg.repoDir });
+      execFileSync("git", ["commit", "-qm", "intents"], { cwd: mg.repoDir });
+    };
+    commitIntents();
+
     const diskIndex = (): DerivedIndex => buildDerivedIndex([], loadIntentTree(join(mg.repoDir, ".ia/intents")).intents);
     const implementDeps = (sessionId: string, clockMs: number): RunImplementDeps => ({
       rootDir: mg.repoDir,
       sessionId,
       env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
-      taskRunner: async () => ({ output: "ok", model: MODEL, promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 }),
+      taskRunner: async (call) => {
+        if (call.subagentType === "dusk-engineer") writeFileSync(join(call.workspaceDir!, `draft-${basename(call.workspaceDir!)}.ts`), "export const draft = 1;\n");
+        return { output: "ok", model: MODEL, promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 };
+      },
       verifierFactory: makeScriptedVerdictFactory((ctx) => ({ intent_path: ctx.intentPath, decision: "accept", per_triple: [], aggregate_rationale: "ok" })),
       buildIndex: diskIndex,
       clock: { now: () => clockMs },
@@ -107,21 +119,21 @@ async function runPrimaryOnce(iteration: number): Promise<boolean> {
 
     // ---- 1. Pause for authoring with the enriched seed. ----
     const paused = await runImplement({ request: PRIMARY_REQUEST, scopeHint: [...UNAUTHORED_INTENT_SCOPE] }, implementDeps(session, 1_000));
-    if (paused.success || paused.error.kind !== "implement_paused_for_authoring") return false;
+    if (paused.success || paused.error.kind !== "implement_paused_for_authoring") return `expected a pause for authoring, got ${JSON.stringify(paused).slice(0, 600)}`;
     const token = paused.error.details?.resume_token as string;
     const seedPrompt = paused.error.details?.suggested_dialog_seed as string;
 
     // ---- 2. Drive the REAL 5-stage flow. ----
     const runtime = buildRealAuthorRuntime(mg.repoDir);
     const started = await runtime.start({ request: `${seedPrompt}\n\nFull request: ${PRIMARY_REQUEST}` });
-    if (!started.success) return false;
+    if (!started.success) return `start: ${started.error.message}`;
     const id = started.value.dialog_id;
 
     // Confirm framing → Stage 2 discovery (grep finds the parent) → resolve the
     // tension → accept the practice proposal → pick the unit-tests layer → confirm.
     let result = await runtime.continue({ dialog_id: id, response: "yes, that framing is correct", payload: { kind: "confirm_framing" } });
     for (let turn = 0; turn < 10; turn += 1) {
-      if (!result.success) return false;
+      if (!result.success) return `turn ${turn}: ${result.error.message}`;
       if ("finalize_ready" in result.value) break;
       const stage = result.value.stage;
       if (stage === 1) {
@@ -132,7 +144,7 @@ async function runPrimaryOnce(iteration: number): Promise<boolean> {
         result = await runtime.continue({ dialog_id: id, response: "accept the proposal", payload: { kind: "accept_practice_proposal" } });
       } else {
         const state = readDialogState(mg.repoDir, id);
-        if (!state.success) return false;
+        if (!state.success) return `turn ${turn}: ${state.error.message}`;
         const pending = nextDraftingQuestion(state.value, undefined, existingIntentLookup(mg.repoDir, ".ia/intents")).type;
         result =
           pending === "pyramid_pick"
@@ -142,14 +154,14 @@ async function runPrimaryOnce(iteration: number): Promise<boolean> {
               : await runtime.continue({ dialog_id: id, response: "confirm", payload: { kind: "confirm_draft" } });
       }
     }
-    if (!result.success || !("finalize_ready" in result.value)) return false;
+    if (!result.success || !("finalize_ready" in result.value)) return `the dialog never became ready: ${JSON.stringify(result).slice(0, 600)}`;
     const finalized = await runtime.finalize({ dialog_id: id });
-    if (!finalized.success) return false;
+    if (!finalized.success) return `finalize: ${finalized.error.message}`;
 
     // ---- 3. Content assertions: negative-polarity triple, unit-tests child, implies intent. ----
     const created = finalized.value.intents_created;
     const loadedAll = created.map((p) => readIntentFile(join(mg.repoDir, ".ia/intents", p, "intent.yaml")));
-    if (!loadedAll.every((r) => r.success)) return false; // immediately resolvable, schema-valid v2
+    if (!loadedAll.every((r) => r.success)) return `unreadable intents among ${created.join(", ")}`; // immediately resolvable, schema-valid v2
     const intents = loadedAll.map((r) => (r.success ? r.intent : null)!);
     const hasNegative = intents.some((i) => (i.triples ?? []).some((t) => t.polarity === "negative"));
     const hasUnitChild = created.some((p) => p.endsWith("/unit-tests"));
@@ -157,18 +169,20 @@ async function runPrimaryOnce(iteration: number): Promise<boolean> {
     const hasValidConditional =
       implied !== undefined &&
       (implied.antecedent ?? []).every((a) => ["is decorated with", "claims any aspect of", "is enclosed by a decoration of"].includes(a.predicate));
-    if (!hasNegative || !hasUnitChild || !hasValidConditional) return false;
+    if (!hasNegative || !hasUnitChild || !hasValidConditional) return `authored ${created.join(", ")}: negative=${hasNegative} unit=${hasUnitChild} conditional=${hasValidConditional}`;
+
+    commitIntents();
 
     // ---- 4. Resume the paused pipeline → Steps 1–9 complete with commits; checkpoint consumed. ----
     const resumed = await runImplement({ resumeToken: token }, implementDeps(resumeSession, 2_000));
-    if (!resumed.success || resumed.value.commits.length < 1) return false;
+    if (!resumed.success || resumed.value.commits.length < 1) return `resume: ${JSON.stringify(resumed).slice(0, 600)}`;
     const again = await runImplement({ resumeToken: token }, implementDeps(resumeSession, 3_000));
-    return !again.success && again.error.kind === "implement_resume_token_expired";
+    return !again.success && again.error.kind === "implement_resume_token_expired" ? null : "the resume token was accepted twice";
   } catch (error) {
     // ONLY transport throws consume the attempt (null observation); assertion
     // failures and programming bugs alike fail the suite outright (D4 + S7).
     if (!isTransportError(error)) throw error;
-    return false;
+    return `transport: ${(error as Error).message}`;
   } finally {
     clearSnapshot(session);
     clearSnapshot(resumeSession);
@@ -179,9 +193,12 @@ async function runPrimaryOnce(iteration: number): Promise<boolean> {
 describe.skipIf(!RUN_CORRECTNESS)("10.3 Primary — author then resume, including a conditional intent (real model, N=3 ≥2/3)", () => {
   test("pause → real 5-stage authoring (negative polarity + pyramid child + implies) → finalize → resume → commit", async () => {
     let successes = 0;
+    const failures: string[] = [];
     for (let i = 0; i < N && successes < THRESHOLD; i += 1) {
-      if (await runPrimaryOnce(i)) successes += 1;
+      const failure = await runPrimaryOnce(i);
+      if (failure === null) successes += 1;
+      else failures.push(failure);
     }
-    expect(successes).toBeGreaterThanOrEqual(THRESHOLD);
+    expect(successes, failures.join("\n")).toBeGreaterThanOrEqual(THRESHOLD);
   }, 2_700_000);
 });

@@ -42,7 +42,9 @@
 - **WHEN** a request touches `api/pagination/cursor/decode` and only `api` has an `intent.yaml` among its ancestors
 - **THEN** `api` enters the active set with an edge from the child's bead to it
 
-### Requirement: The bead DAG combines typed, file-overlap, and claim-overlap edges with conflict detection before any worktree exists
+## ADDED Requirements
+
+### Requirement: The bead DAG orders beads that share code and refuses only declared conflicts
 
 Step 2 SHALL issue one bead per active intent and a DAG combining three edge sources: (1) `typed-relates-to` edges per the rules above; (2) `file-overlap` edges between every pair of beads whose predicted claimant file sets (computed via the snapshot) overlap; (3) `unpredicted-impact` edges: when any bead has no predicted file (its intent has no claims yet, as for every bead of a greenfield run), all beads of the run SHALL form one sequence, because that bead could write any file. Edges (2) and (3) SHALL follow one topological order of (1), so the DAG is acyclic. A `relates_to` cycle SHALL be ordered by dropping its least binding edge (test-pyramid outranks `implies`, which outranks `parent`) and surfaced as a `relates_to_cycle` warning.
 
@@ -81,3 +83,11 @@ Focal claims of several intents on one code region are legal: a decorator belong
 - **WHEN** a request activates a `conflicts` pair (P3-T2)
 - **THEN** the `DuskError` is returned before any `git worktree add` command is executed
 - **AND** no `dusk/<bead-id>` branch is created
+
+## REMOVED Requirements
+
+### Requirement: The bead DAG combines typed, file-overlap, and claim-overlap edges with conflict detection before any worktree exists
+
+**Reason**: It refused any two beads that focally claimed one declaration. Several intents may claim one declaration, so the pipeline could commit code that a later run rejected.
+
+**Migration**: None needed. Runs that were refused with `decomposer_bead_conflict` for shared claims now proceed in order.

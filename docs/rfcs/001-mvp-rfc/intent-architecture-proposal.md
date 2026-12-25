@@ -912,30 +912,11 @@ The mandate is real and load-bearing. The mechanical gate keeps the write path f
 
 Dusk installs a hook handler into `.claude/settings.json` at `dusk init` time. The handler runs on Write/Edit tool calls. Wire format follows Claude Code's standard hook contract:
 
-**Input (stdin, JSON):**
-```json
-{
-  "tool": "Write" | "Edit",
-  "args": { "file_path": "...", "content": "...", ... },
-  "session_id": "...",
-  "transcript_path": "..."
-}
-```
+**Input (stdin, JSON):** the payload Claude Code sends, `{ hook_event_name, tool_name, tool_input, cwd, … }`, for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`.
 
-**Output (stdout, JSON):**
-```json
-{ "decision": "approve" } |
-{
-  "decision": "block",
-  "reason": "<human-readable summary>",
-  "structured_rejection": {
-    "kind": "missing_statement_decorator" | ...,
-    "details": { ... }
-  }
-}
-```
+**Output:** approve is exit 0 with empty stdout. Block is **exit 2 with the reason on stderr**, the form Claude Code enforces under every permission mode. (An earlier draft specified exit 0 with a JSON decision on stdout; Claude Code does not enforce that form. See App. D.35.) With `--json` the handler prints `{ decision, reason, structured_rejection }` on stdout with the same exit codes, for programmatic callers.
 
-The handler exits 0 on approve; the structured rejection is parsed back by the spawning Bead Orchestrator into the Engineer's feedback channel. See App. A.10 for the structured rejection schema.
+The pipeline runs the same checks in-process over the bead's worktree and passes the structured rejection to the Engineer as feedback. See App. A.10 for the schema.
 
 This hook is **per-session** — Claude Code runs the same `.claude/settings.json` for every agent invocation in the session. The Engineer sub-agent's writes go through the same hook as any other write. Dusk's responsibility: ensure the hook is installed before `dusk_implement` runs.
 
@@ -1056,8 +1037,8 @@ The Decomposer produces a **bead DAG**:
   - `conflicts` → no edge; Decomposer flags the pair and refuses to issue beads for both in one pipeline run (returns `decomposer_bead_conflict` per App. A.11).
   - `sibling` → no edge; context only.
 - **File-overlap edges (NEW v9).** For each pair of beads (a, b) where their predicted file-impact sets overlap, the Decomposer adds a synthetic serialization edge. Predicted file impact is computed from the session-snapshot index (§2.10): which files carry decorations referencing this bead's intent or its descendants. This prevents two parallel beads from racing on the same file — a common scenario in v9 because cross-cutting intents touch many files. File-overlap edges may produce a richer DAG than the bare `relates_to` graph would; this is expected and correct.
-- **Cross-bead claim-overlap precondition (NEW v9 — Sprint 5).** Before issuing the DAG, the Decomposer checks whether any two beads would produce **focal** claims for the same `(intent_path, aspect_id)` (HARD refusal — returns `decomposer_bead_conflict`) OR **support** claims for the same `(intent_path, aspect_id)` on the same file region (advisory warning — surfaced in the run summary but not blocking). The hard focal-claim refusal prevents semantic ambiguity at merge time; the support-claim warning surfaces coordination smells.
-- Beads with no dependency edges between them can run in parallel.
+- **Cross-bead claim-overlap precondition (NEW v9 — Sprint 5; the focal refusal is superseded by App. D.35: beads that share code are ordered, and only a `conflicts` relation is refused).** Before issuing the DAG, the Decomposer checks whether any two beads would produce **focal** claims for the same `(intent_path, aspect_id)` (HARD refusal — returns `decomposer_bead_conflict`) OR **support** claims for the same `(intent_path, aspect_id)` on the same file region (advisory warning — surfaced in the run summary but not blocking). The hard focal-claim refusal prevents semantic ambiguity at merge time; the support-claim warning surfaces coordination smells.
+- Beads with no dependency edges between them are independent. v1 runs them one after another, each from the current HEAD (App. D.35).
 
 **Test-pyramid intent beads are dependent on their parent intent's bead** — tests can't be written until the implementation is in place. The DAG captures this naturally via `kind: parent` references on test intents.
 
@@ -2248,42 +2229,37 @@ model: <model-id>                                 # default; overridable per dus
 
 Dusk installs a hook handler into Claude Code's `.claude/settings.json` `hooks.PreToolUse` array. The handler is invoked on every Write/Edit tool call.
 
-**Settings snippet** (written by `dusk init`):
+**Settings snippet** (written by `dusk init`; `<gate>` is the installed gate, project-relative through `$CLAUDE_PROJECT_DIR` when Dusk is a devDependency):
 
 ```json
 {
   "hooks": {
     "PreToolUse": [
       {
-        "match": { "tools": ["Write", "Edit"] },
-        "type": "command",
-        "command": "node node_modules/@dusk/pre-tool-use-hook/cli.js"
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "node <gate>" }]
       }
     ]
   }
 }
 ```
 
-**Hook input** (stdin, single-line JSON):
+**Hook input** (stdin, JSON):
 
 ```typescript
 type HookInput = {
-  tool: "Write" | "Edit";
-  args: {
-    file_path: string;
-    content?: string;          // full new content (Write)
-    edits?: Array<{            // patch edits (Edit)
-      old_string: string;
-      new_string: string;
-      replace_all?: boolean;
-    }>;
-  };
-  session_id: string;
-  transcript_path: string;
+  hook_event_name: "PreToolUse";
+  tool_name: "Write" | "Edit" | "MultiEdit" | "NotebookEdit";
+  tool_input:
+    | { file_path: string; content: string }                                                   // Write
+    | { file_path: string; old_string: string; new_string: string; replace_all?: boolean }     // Edit
+    | { file_path: string; edits: Array<{ old_string: string; new_string: string; replace_all?: boolean }> } // MultiEdit
+    | { notebook_path: string; new_source: string };                                           // NotebookEdit
+  cwd: string;                 // relative paths resolve against this
 };
 ```
 
-**Hook output** (stdout, single JSON object):
+**Hook output.** Approve: exit 0, empty stdout. Block: exit 2, plain-text reason on stderr, empty stdout. With `--json`, one object on stdout and the same exit codes:
 
 ```typescript
 type HookOutput =
@@ -2295,7 +2271,7 @@ type HookOutput =
     };
 ```
 
-Hook exits 0 in both approve and block cases. Process-level failures (parse error, unhandled exception) are treated as "block with kind: hook_internal_error" to fail safe.
+Anything that prevents a check (unreadable input, an edit that does not apply, an invalid config, an internal failure) is a block with kind `hook_internal_error` and a reason that names the cause.
 
 ### A.11 Error envelope — `DuskError` (NEW v9)
 
@@ -2915,6 +2891,20 @@ The Test Runner discovers this file via `@intent-test-file`, runs Vitest scoped 
 - **`no_verdict` routes to a distinct, finite recovery axis** (one counter, terminal *legible* pause, precedence `livelock > no_verdict > budget`), is **excluded from livelock reject-observations** (infra noise must not trip the 3-reject detector), is **resumable** (the existing freeze/resume seam), and **never** counts as "not-a-reject" in the long-cycle N=2 confirmation. A genuine content `fail` still drives re-draft and still blocks commit (the never-consumed Stage-2 `decision` is now consumed). **git** `execFileSync` stays out of scope — git exit codes are a *universal* orchestration signal, a deliberate, stated asymmetry.
 
 The classifier + the `content|no_verdict|transport` union live in the `core/schema` leaf (one source of truth, extending `modelCallError.ts`; no new package); the new kind is `infrastructure_no_verdict`, the new bead status `paused_infrastructure`. The mechanical guards (parse-into-Dusk-schema, the completeness check, the Dusk-result-schema floor, the routing tables, the finite counters, consuming `decision`) are **zero-model and hold both duals regardless of model behavior**; flake-vs-failure judgment on schema-absent output is agentic. The project-side adapter is a **Phase-VI / project-side task**, not part of the dusk change. *(Full mandate, R1–R11, signal-reliability table, the nine-gap closure, and the materialization plan: the archived change `openspec/changes/archive/2026-06-17-boundary-outcome-handling/` — `design.md` (decisions + Review round), `specs/boundary-outcome-handling/spec.md`, `tasks.md`.)*
+
+**D.35 (resolved, Phase 6: the live pipeline).** The v1 steps were tested against injected doubles; the first real runs showed where they did not fit together. The decisions made while fixing that:
+
+- **Beads run from HEAD, one group after another, and land as they finish.** A later bead builds on what the run already landed, so a run does not create its own merge conflicts. Parallel groups remain a later optimization.
+- **One intent per bead.** The commit names exactly what was judged. Recovery level L1 therefore does not arise in the live path; exhaustion goes to L2.
+- **Beads that share code are ordered, not refused.** Several intents may claim one declaration. Only a `conflicts` relation is refused, by the Decomposer and by the gate (`conflicting_claims`).
+- **Every return to the Engineer carries its reason, and every loop has a mechanical bound:** the lifetime budget, infrastructure retries, an unchanged worktree, and the same gate rejection repeated.
+- **Any stop is resumable.** Finished beads land, the draft stays in its worktree, and the resume record carries the rest of the run. Ctrl-C is one such stop.
+- **Intents must be committed before a run.** A worktree cannot contain an uncommitted one.
+- **The hook blocks with exit 2 and stderr** (§4.6.1, A.10).
+- **SQL files carry decorations in `--` comments.** Without a legal form, a migration could never pass the gate.
+- **Only `parent`, `implies` and `supersedes` can form a cycle.** Mutual `sibling` or `conflicts` edges are symmetric facts.
+
+*(Full record: `openspec/changes/pipeline-live-wiring/`.)*
 
 Items genuinely still open: **D.4** (heterogeneous models — now framed as a Sprint-9 tier-down optimization per D.21), **D.15** (canonical test-intent triples), **D.16** (polyglot test runner).
 

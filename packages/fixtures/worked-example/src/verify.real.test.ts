@@ -19,7 +19,7 @@ import { loadWorkedExample } from "./index.js";
  * never classify as transport noise.
  */
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-5-6";
 const N = 3;
 const THRESHOLD = 2;
 const TIMEOUT = 30 * 60 * 1000;
