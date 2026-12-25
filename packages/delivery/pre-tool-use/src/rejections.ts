@@ -1,4 +1,6 @@
-import { resolve } from "node:path";
+import { extname, resolve } from "node:path";
+
+import { SOURCE_EXT } from "@dusk/core-decoration";
 
 /**
  * The 18 mechanical rejection kinds (12 from RFC App. A.8 + 5 from D.28
@@ -131,15 +133,16 @@ export function normalizeHookInput(raw: unknown): HookInput {
 }
 
 /**
- * The single definition of which files the gate enforces over — `.ts`/`.tsx`
- * (excluding generated `.d.ts` declarations) and `.intent` files. The SSoT so
- * the CLI gate (`runGate`) and the headless-engineer post-hoc gate (the
- * `implement` git-status scan) can never disagree on WHICH files to check.
+ * The single definition of which files the gate enforces over: every source file
+ * the decoration scanner reads (its `SOURCE_EXT`, minus generated `.d.ts`) and
+ * `.intent` files. The SSoT so the CLI gate (`runGate`) and the headless-engineer
+ * post-hoc gate (the `implement` git-status scan) can never disagree on WHICH
+ * files to check, nor either of them with what the index sees.
  */
 export function isGatedFile(filePath: string): boolean {
   if (!filePath) return false;
   if (filePath.endsWith(".intent")) return true;
-  return /\.(ts|tsx)$/.test(filePath) && !filePath.endsWith(".d.ts");
+  return SOURCE_EXT.has(extname(filePath)) && !filePath.endsWith(".d.ts");
 }
 
 export type HookOutput =

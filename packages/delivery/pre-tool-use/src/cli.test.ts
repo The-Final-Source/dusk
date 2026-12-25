@@ -155,10 +155,9 @@ describe("PreToolUse hook process — each Claude Code write tool", () => {
   });
 
   test("Edit: replacement text is literal and CRLF files are still checked", () => {
-    const literal = editTarget();
-    // "$`" is a String.replace pattern (= the text before the match): expanded, it
-    // would paste the decorator above the export and approve an undecorated one.
-    expectBlock(payload("Edit", { file_path: literal, old_string: "export const seed = 1;", new_string: "const s = 1;\n$`\nexport const bare = 2;" }), "missing_decorator");
+    // "$`" is a String.replace pattern (= the text before the match). Expanded, it
+    // would paste an undecorated export into the checked text and block a legal edit.
+    expectApprove(payload("Edit", { file_path: editTarget(), old_string: "1;", new_string: "2; // $`" }));
     const crlf = editTarget("// @intent api/x [a]\r\nexport const seed = 1;\r\n");
     expectBlock(payload("Edit", { file_path: crlf, old_string: "// @intent api/x [a]\nexport", new_string: "export" }), "missing_decorator");
   });
