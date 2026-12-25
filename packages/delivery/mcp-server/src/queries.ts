@@ -4,18 +4,20 @@ import {
   SubAgentTraceSchema,
   duskError,
   isTestIntentPath,
+  rotatedTracePath,
   tracePath,
   verifierEvidenceMaxLines,
+  type DuskError,
   type Intent,
   type RuntimeResult,
   type SubAgentTrace,
   type Verdict,
 } from "@dusk/core-schema";
-import { verifyIntent } from "@dusk/runtime-verifier";
-import { activeBeadSummaries, getActiveRun, type BeadSummary } from "@dusk/runtime-orchestrator";
+import { verifyIntent, type ModelClient } from "@dusk/runtime-verifier";
+import { activeBeadSummaries, getActiveRun, snapshotIndex, type BeadSummary } from "@dusk/runtime-orchestrator";
 import { listCheckpoints } from "@dusk/runtime-implement-checkpoint";
 
-import type { DuskContext } from "./context.js";
+import type { DuskContext, TestRunSummary } from "./context.js";
 
 /**
  * The shared read functions behind both the MCP tools and the equivalent
@@ -31,23 +33,32 @@ function scopePaths(ctx: DuskContext, scope: string | string[]): string[] {
   return [...ctx.intents.keys()].filter((path) => roots.some((root) => path === root || path.startsWith(`${root}/`)));
 }
 
+/** An intent that exists but is invalid is reported as invalid, not as missing. */
+function unresolvedIntent(ctx: DuskContext, path: string): DuskError {
+  const problem = ctx.problems.find((p) => p.startsWith(`intent "${path}" `));
+  return duskError("intent_path_unresolved", problem ?? `intent not found: ${path}`, { recoverable: true });
+}
+
 // ---- dusk_status -----------------------------------------------------------
 
 export type StatusResponse = {
-  active_beads: never[];
+  active_beads: BeadSummary[];
   recent_verdicts: Verdict[];
-  recent_test_runs: never[];
+  recent_test_runs: TestRunSummary[];
   index_stats: { intents: number; decorations: number };
+  /** Present only when something on disk could not be loaded. */
+  problems?: string[];
 };
 
 export function statusQuery(ctx: DuskContext): RuntimeResult<StatusResponse> {
   return {
     success: true,
     value: {
-      active_beads: [],
+      active_beads: activeBeadSummaries(),
       recent_verdicts: [...ctx.verdictStore.values()],
-      recent_test_runs: [],
+      recent_test_runs: [...ctx.testRuns],
       index_stats: { intents: ctx.intents.size, decorations: ctx.index.records.length },
+      ...(ctx.problems.length > 0 ? { problems: ctx.problems } : {}),
     },
   };
 }
@@ -69,7 +80,16 @@ export type InspectResponse = {
   }[];
 };
 
-export function inspectQuery(ctx: DuskContext, scope: string | string[]): RuntimeResult<InspectResponse> {
+/** While a run is in flight, inspect answers from the run's frozen snapshot (RFC §2.10), not from a moving disk. */
+function inspectionView(ctx: DuskContext): DuskContext {
+  const run = getActiveRun();
+  if (!run) return ctx;
+  const index = snapshotIndex(run);
+  return { ...ctx, index, intents: index.intents };
+}
+
+export function inspectQuery(current: DuskContext, scope: string | string[]): RuntimeResult<InspectResponse> {
+  const ctx = inspectionView(current);
   const paths = scopePaths(ctx, scope);
   if (paths.length === 0) {
     return { success: false, error: duskError("intent_path_unresolved", `no intents in scope: ${JSON.stringify(scope)}`, { recoverable: true }) };
@@ -132,25 +152,59 @@ export function inspectQuery(ctx: DuskContext, scope: string | string[]): Runtim
 
 // ---- dusk_verify -----------------------------------------------------------
 
-export async function verifyQuery(
-  ctx: DuskContext,
-  args: { scope?: string | string[]; intents?: string[]; diff?: unknown },
-): Promise<RuntimeResult<{ verdicts: Verdict[] }>> {
+export type VerifyArgs = { scope?: string | string[]; intents?: string[]; diff?: unknown };
+
+const DIFF_FILE_RE = /^(?:\+\+\+ b\/|--- a\/)(.+?)\t?$/gm;
+
+/** The intents claimed in the files a unified diff touches. */
+function intentsTouchedByDiff(ctx: DuskContext, diff: unknown): RuntimeResult<Set<string>> {
+  const files = typeof diff === "string" ? [...new Set([...diff.matchAll(DIFF_FILE_RE)].map((m) => m[1]))] : [];
+  if (files.length === 0) {
+    return { success: false, error: duskError("config_invalid", "diff must be a unified diff (git diff output) naming at least one file", { recoverable: true }) };
+  }
+  const touched = new Set(files.flatMap((file) => ctx.index.reverse(file)));
+  if (touched.size === 0) {
+    return { success: false, error: duskError("intent_path_unresolved", `no intent is claimed in the files this diff touches: ${files.join(", ")}`, { recoverable: true }) };
+  }
+  return { success: true, value: touched };
+}
+
+/** Which intents to verify: `intents` or `scope` (default: all), narrowed to those a `diff` touches. */
+function verifyTargets(ctx: DuskContext, args: VerifyArgs): RuntimeResult<string[]> {
+  const named = args.intents ?? (args.scope ? scopePaths(ctx, args.scope) : [...ctx.intents.keys()]);
+  if (named.length === 0) {
+    return { success: false, error: duskError("intent_path_unresolved", `no intents in scope: ${JSON.stringify(args.scope ?? "(all)")}`, { recoverable: true }) };
+  }
+  if (args.diff === undefined) return { success: true, value: named };
+  const touched = intentsTouchedByDiff(ctx, args.diff);
+  if (!touched.success) return touched;
+  const targets = named.filter((path) => touched.value.has(path));
+  if (targets.length > 0) return { success: true, value: targets };
+  return { success: false, error: duskError("intent_path_unresolved", "the diff touches none of the requested intents", { recoverable: true, details: { touched: [...touched.value] } }) };
+}
+
+/** The one place `dusk_verify` judges an intent — the seam for route-aware verification. */
+function verifyOne(ctx: DuskContext, intent: Intent, modelClient: ModelClient): Promise<RuntimeResult<Verdict>> {
+  return verifyIntent(intent, {
+    index: ctx.index,
+    readFile: ctx.readFile,
+    maxLines: verifierEvidenceMaxLines(ctx.config),
+    modelClient,
+    systemPrompt: ctx.systemPrompt,
+  });
+}
+
+export async function verifyQuery(ctx: DuskContext, args: VerifyArgs): Promise<RuntimeResult<{ verdicts: Verdict[] }>> {
   if (!ctx.modelClient) {
     return { success: false, error: duskError("verifier_model_call_failed", "dusk_verify requires a configured model (the Claude Code CLI, or an injected client)", { recoverable: false }) };
   }
-  const targets = args.intents ?? (args.scope ? scopePaths(ctx, args.scope) : [...ctx.intents.keys()]);
+  const targets = verifyTargets(ctx, args);
+  if (!targets.success) return targets;
   const verdicts: Verdict[] = [];
-  for (const path of targets) {
+  for (const path of targets.value) {
     const intent = ctx.intents.get(path);
-    if (!intent) return { success: false, error: duskError("intent_path_unresolved", `intent not found: ${path}`, { recoverable: true }) };
-    const result = await verifyIntent(intent, {
-      index: ctx.index,
-      readFile: ctx.readFile,
-      maxLines: verifierEvidenceMaxLines(ctx.config),
-      modelClient: ctx.modelClient,
-      systemPrompt: ctx.systemPrompt,
-    });
+    if (!intent) return { success: false, error: unresolvedIntent(ctx, path) };
+    const result = await verifyOne(ctx, intent, ctx.modelClient);
     if (!result.success) return result;
     ctx.verdictStore.set(path, result.value);
     verdicts.push(result.value);
@@ -169,25 +223,48 @@ export function listIntentsQuery(ctx: DuskContext): RuntimeResult<{ intents: { p
 
 export function getIntentQuery(ctx: DuskContext, path: string): RuntimeResult<{ intent: Intent }> {
   const intent = ctx.intents.get(path);
-  if (!intent) return { success: false, error: duskError("intent_path_unresolved", `intent not found: ${path}`, { recoverable: true }) };
+  if (!intent) return { success: false, error: unresolvedIntent(ctx, path) };
   return { success: true, value: { intent } };
 }
 
-export function listTracesQuery(ctx: DuskContext, opts: { limit?: number } = {}): RuntimeResult<{ traces: SubAgentTrace[] }> {
-  const path = tracePath(ctx.rootDir);
-  if (!existsSync(path)) return { success: true, value: { traces: [] } };
+const TRACE_ID_TIME_RE = /^tr_(?:(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\d{3}|(\d{13})\d{4,})$/;
+
+/** Epoch ms encoded in a trace id (App. D.8 `yyyymmddhhmmss` or epoch-ms form); null for a synthetic id. */
+function traceTime(traceId: string): number | null {
+  const m = traceId.match(TRACE_ID_TIME_RE);
+  if (!m) return null;
+  return m[7] ? Number(m[7]) : Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+}
+
+/** Traces after `since`: a trace_id (exclusive) or an ISO timestamp (inclusive). */
+function tracesSince(traces: SubAgentTrace[], since: string): RuntimeResult<SubAgentTrace[]> {
+  const at = traces.findIndex((t) => t.trace_id === since);
+  if (at !== -1) return { success: true, value: traces.slice(at + 1) };
+  const time = Date.parse(since);
+  if (Number.isNaN(time)) {
+    return { success: false, error: duskError("config_invalid", `since must be an ISO timestamp or a known trace_id, got "${since}"`, { recoverable: true }) };
+  }
+  return { success: true, value: traces.filter((t) => (traceTime(t.trace_id) ?? -Infinity) >= time) };
+}
+
+export function listTracesQuery(ctx: DuskContext, opts: { limit?: number; since?: string } = {}): RuntimeResult<{ traces: SubAgentTrace[] }> {
   const traces: SubAgentTrace[] = [];
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (line.trim() === "") continue;
-    try {
-      const parsed = SubAgentTraceSchema.safeParse(JSON.parse(line));
-      if (parsed.success) traces.push(parsed.data);
-    } catch {
-      // skip non-trace lines
+  // The ring buffer's prior generation first, so a rotation never hides recent events.
+  for (const path of [rotatedTracePath(ctx.rootDir), tracePath(ctx.rootDir)]) {
+    if (!existsSync(path)) continue;
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (line.trim() === "") continue;
+      try {
+        const parsed = SubAgentTraceSchema.safeParse(JSON.parse(line));
+        if (parsed.success) traces.push(parsed.data);
+      } catch {
+        // skip non-trace lines
+      }
     }
   }
-  const limited = opts.limit ? traces.slice(-opts.limit) : traces;
-  return { success: true, value: { traces: limited } };
+  const selected = opts.since === undefined ? ({ success: true, value: traces } as const) : tracesSince(traces, opts.since);
+  if (!selected.success) return selected;
+  return { success: true, value: { traces: opts.limit ? selected.value.slice(-opts.limit) : selected.value } };
 }
 
 // ---- dusk_list_beads (14.1): populated during an in-flight pipeline ----------

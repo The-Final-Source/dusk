@@ -306,9 +306,10 @@ triples:
 
     // 2 — resolve via the rewired modify_triple verb (scoped dialog, NOT inline payload).
     const runtime = authorRuntime([]);
+    seedFile(`.ia/runtime/beads/${report!.bead_id}/freeze-state.json`, JSON.stringify({ bead_id: report!.bead_id, livelock_report: report }));
     const writeDeps: WriteSurfaceDeps = {
       ...implementDeps("p4-livelock"),
-      livelockReports: new Map([[report!.bead_id, report!]]),
+      gate: () => ({ blocked: false }),
       authorRuntime: runtime,
     };
     const opened = await duskResolveLivelock(writeDeps, { bead_id: report!.bead_id, verb: "modify_triple" });

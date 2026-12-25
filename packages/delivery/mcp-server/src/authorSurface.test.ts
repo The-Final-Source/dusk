@@ -242,6 +242,8 @@ describe("7.2 / 7.3 — modify_triple opens a scoped dialog; finalize writes bac
   };
 
   function writeDeps(repo: TempRepo, runtime: AuthorRuntime): WriteSurfaceDeps {
+    // The paused run persists its report with the bead.
+    repo.write(`.ia/runtime/beads/${report.bead_id}/freeze-state.json`, JSON.stringify({ bead_id: report.bead_id, livelock_report: report }));
     return {
       rootDir: repo.dir,
       sessionId: "s-livelock",
@@ -253,7 +255,7 @@ describe("7.2 / 7.3 — modify_triple opens a scoped dialog; finalize writes bac
       config: DuskConfigSchema.parse({}),
       perEntryMax: 20,
       lifetimeMax: 40,
-      livelockReports: new Map([[report.bead_id, report]]),
+      gate: () => ({ blocked: false }),
       authorRuntime: runtime,
     };
   }
