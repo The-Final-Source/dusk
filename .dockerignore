@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/dist
+**/.turbo
+**/*.tsbuildinfo
+.claude
+**/.ia/runtime
+**/.ia/observability
+.env
+**/.env
+**/*.env
+data

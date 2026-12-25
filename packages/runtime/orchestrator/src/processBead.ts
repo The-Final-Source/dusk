@@ -223,7 +223,7 @@ export async function processBead(ctx: RunContext, input: BeadInput): Promise<Be
         return null;
       case "budget_exhausted":
         diagnoses.push(...outcome.diagnosisHistory, ...(outcome.feedback ? [outcome.feedback] : []));
-        return exhaust(`the lifetime budget of ${deps.lifetimeMax} iterations is spent`);
+        return exhaust(outcome.stoppedBecause ?? `the lifetime budget of ${deps.lifetimeMax} iterations is spent`);
       case "escalated_iter15":
         diagnoses.push(outcome.diagnosis);
         return stop(
@@ -257,6 +257,7 @@ export async function processBead(ctx: RunContext, input: BeadInput): Promise<Be
       verifyFirst,
       waivedTriples: waivedFor(primary),
       approachChannel: isTestBead ? "test-authoring" : "impl",
+      onRejected: (by, reason) => progress(`draft rejected by the ${by}`, reason),
       ...(isTestBead ? { onVerdict } : {}),
       engineerInput: (fb) =>
         assembleEngineerTask({ intentPath: primary, config: deps.config, intent: before.intents.get(primary), request: ctx.request, siblingIntents: input.siblingIntents, feedback: fb }),

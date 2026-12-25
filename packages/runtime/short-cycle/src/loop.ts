@@ -90,6 +90,8 @@ export type ShortCycleDeps = {
    * runs only — the live CLI always injects it).
    */
   gate?: (engineer: SpawnOutcome) => GateResult;
+  /** Called with the reason each time a draft is rejected and goes back to the Engineer. */
+  onRejected?: (by: "gate" | "verifier", reason: string) => void;
   /** Override the diagnosis writer (default writes bead memory for engineer + bead-orchestrator). */
   writeDiagnosis?: (text: string) => void;
   diagnosisText?: (failingSet: string[]) => string;
@@ -104,7 +106,10 @@ export type ShortCycleOutcome =
   // (empty/degraded) — INFRASTRUCTURE, routed to the finite no_verdict recovery
   // axis. NEVER a content reject, NEVER a terminal recoverable:false downgrade.
   | { kind: "no_verdict"; reason: NoVerdictReason; failedRole: "engineer" | "verifier"; perEntryIters: number; lifetimeIters: number }
-  | { kind: "budget_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisHistory: string[]; feedback: string | null };
+  | { kind: "budget_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisHistory: string[]; feedback: string | null; /** Set when the cycle stopped before the budget did. */ stoppedBecause?: string };
+
+/** The gate is deterministic: an Engineer that cannot satisfy it in this many tries will not in forty. */
+const MAX_SAME_GATE_REJECTIONS = 6;
 
 /** A verdict-channel error the Engineer can fix by editing files — content feedback, never infrastructure. */
 const CONTENT_ERROR_KINDS = new Set<string>(["test_intent_no_test_marker"]);
@@ -161,6 +166,8 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
   const everFailed = new Set<string>();
   const everPassed = new Set<string>();
   let approach: string | null = null;
+  let lastGateRejection = "";
+  let sameGateRejections = 0;
   const waived = new Set(deps.waivedTriples ?? []);
   let priorStatus: Map<string, "pass" | "fail"> | null = null;
   const writeDiag = (text: string): void =>
@@ -202,6 +209,14 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
       const gate = deps.gate ? deps.gate(engineer.value) : { blocked: false };
       if (gate.blocked) {
         feedback = gate.rejection ?? "the mechanical gate rejected the draft";
+        deps.onRejected?.("gate", feedback);
+        // Line numbers move between drafts; the same complaint is still the same complaint.
+        const complaint = feedback.replace(/\d+/g, "#");
+        sameGateRejections = complaint === lastGateRejection ? sameGateRejections + 1 : 1;
+        lastGateRejection = complaint;
+        if (sameGateRejections >= MAX_SAME_GATE_REJECTIONS) {
+          return ok({ kind: "budget_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisHistory, feedback, stoppedBecause: `the gate rejected ${sameGateRejections} drafts in a row for the same reason` });
+        }
         const bounded = budgetOutcome();
         if (bounded) return ok(bounded);
         continue;
@@ -248,8 +263,10 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
       }
       verdicts.push({ intentPath, verdict, trace: verifierSpawn.value.trace });
     }
+    lastGateRejection = "";
     if (contentError !== null) {
       feedback = contentError;
+      deps.onRejected?.("verifier", contentError);
       diagnosisHistory.push(contentError);
       const bounded = budgetOutcome();
       if (bounded) return ok(bounded);
@@ -349,6 +366,7 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
 
     // 9. Budget checks (lifetime is the hard cap; checked before per-entry).
     feedback = renderRejection(failingTriples);
+    deps.onRejected?.("verifier", feedback);
     const bounded = budgetOutcome();
     if (bounded) return ok(bounded);
     // 10. Re-draft on focal failure.

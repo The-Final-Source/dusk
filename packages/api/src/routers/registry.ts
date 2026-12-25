@@ -4,6 +4,11 @@ import { z } from "zod";
 import { router, publicProcedure } from "../trpc.js";
 import { getAdherenceSummary, getCanonicalIntent, searchCanonicalIntents } from "../services/registry/index.js";
 
+/** A public input that names a directory: only a workspace package, never a way out of the repo. */
+const PackagePathSchema = z
+  .string()
+  .regex(/^packages(?:\/[\w-][\w.-]*)+$/, "must be a workspace package path, e.g. packages/shared");
+
 /**
  * The `registry` router — Phase 5 ecosystem skeleton (design D9; P5-T14).
  * Exactly three read-only Zod-validated procedures; no pagination, no auth
@@ -23,6 +28,6 @@ export const registryRouter = router({
     }),
 
   getAdherenceSummary: publicProcedure
-    .input(z.object({ package: z.string().min(1) }))
+    .input(z.object({ package: PackagePathSchema }))
     .query(({ input }) => getAdherenceSummary(input.package)),
 });

@@ -3,27 +3,14 @@ RUN corepack enable
 
 FROM base AS build
 WORKDIR /app
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
-COPY packages/shared/package.json packages/shared/
-COPY packages/api/package.json packages/api/
-COPY packages/hooks/package.json packages/hooks/
-COPY packages/web/package.json packages/web/
-RUN pnpm install --frozen-lockfile
-
-COPY tsconfig.base.json ./
-COPY packages/shared/ packages/shared/
-COPY packages/api/ packages/api/
-COPY packages/hooks/ packages/hooks/
-COPY packages/web/ packages/web/
+COPY . .
+RUN pnpm install --frozen-lockfile --filter "@dusk/web..."
 
 ARG VITE_AUTH0_DOMAIN
 ARG VITE_AUTH0_CLIENT_ID
 ARG VITE_AUTH0_AUDIENCE
 
-RUN pnpm --filter @dusk/shared build
-RUN pnpm --filter @dusk/api build
-RUN pnpm --filter @dusk/hooks build
-RUN pnpm --filter @dusk/web build
+RUN pnpm --filter "@dusk/web..." build
 
 FROM base AS production
 WORKDIR /app

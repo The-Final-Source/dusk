@@ -119,7 +119,10 @@ function collectPackageSources(repoRoot: string, packagePath: string): Record<st
 
 /** Hierarchical satisfaction for a named decorated package, computed on demand from the derived index. */
 export function getAdherenceSummary(packagePath: string, roots: RegistryRoots = {}): AdherenceSummary {
-  const { repoRoot, intentsDir } = resolveRoots(roots);
+  const { repoRoot, intentsDir: repoIntents } = resolveRoots(roots);
+  // A package that is its own Dusk project keeps its intents beside its code.
+  const ownIntents = join(repoRoot, packagePath, ".ia/intents");
+  const intentsDir = roots.intentsDir ?? (existsSync(ownIntents) ? ownIntents : repoIntents);
   const files = collectPackageSources(repoRoot, packagePath);
   const tree = loadIntentTree(intentsDir);
   const records = Object.entries(files).flatMap(([file, source]) => parseDecorations(source, file));

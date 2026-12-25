@@ -4,9 +4,15 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   ci:
-    runs-on: self-hosted
+    # GitHub-hosted on purpose: this repository is public, and a pull request from
+    # anyone must not run code on the self-hosted deployment machine.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -19,8 +25,20 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # Tests commit in throwaway repositories.
+      - run: git config --global user.name ci && git config --global user.email ci@localhost
+
       - run: pnpm build
 
       - run: pnpm typecheck
 
       - run: pnpm test
+
+      # The installable package, built from this commit.
+      - run: node packages/cli/scripts/bundle.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dusk-cli
+          path: packages/cli/release/*.tgz
+          if-no-files-found: error

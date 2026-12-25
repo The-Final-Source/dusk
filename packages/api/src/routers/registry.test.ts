@@ -90,6 +90,17 @@ function helper(): string {
     expect(summary.coverage).toEqual([{ file: "packages/demo/src/feature.ts", decorated_units: 1, undecorated_units: 1 }]);
   });
 
+  it("refuses a path that is not a workspace package", async () => {
+    for (const path of ["/etc", "../..", "packages/../..", "packages/..", ".", "packages//etc"]) {
+      await expect(caller.registry.getAdherenceSummary({ package: path })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+  });
+
+  it("reads the intents a package keeps beside its code", async () => {
+    const summary = await caller.registry.getAdherenceSummary({ package: "packages/shared" });
+    expect(summary.intents.some((i) => i.claimed_in_package)).toBe(true);
+  });
+
   it("responds with a schema-valid non-error summary through the router", async () => {
     const summary = await caller.registry.getAdherenceSummary({ package: "packages/fixtures/worked-example" });
     expect(summary.package).toBe("packages/fixtures/worked-example");

@@ -1,30 +1,17 @@
-FROM node:20-alpine AS base
+FROM node:20-alpine AS build
 RUN corepack enable
-
-FROM base AS build
 WORKDIR /app
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
-COPY packages/shared/package.json packages/shared/
-COPY packages/api/package.json packages/api/
-RUN pnpm install --frozen-lockfile
-
-COPY tsconfig.base.json ./
-COPY packages/shared/ packages/shared/
-COPY packages/api/ packages/api/
-RUN pnpm --filter @dusk/shared build
-RUN pnpm --filter @dusk/api build
+COPY . .
+RUN pnpm install --frozen-lockfile --filter "@dusk/api..."
+RUN pnpm --filter "@dusk/api..." build
 RUN mkdir -p packages/api/drizzle
+# A self-contained directory: the package, its workspace packages and production dependencies.
+RUN pnpm --filter @dusk/api deploy --prod /out
 
-FROM base AS production
-WORKDIR /app
-COPY --from=build /app/pnpm-workspace.yaml /app/package.json /app/pnpm-lock.yaml ./
-COPY --from=build /app/packages/shared/package.json packages/shared/
-COPY --from=build /app/packages/shared/dist packages/shared/dist/
-COPY --from=build /app/packages/api/package.json packages/api/
-COPY --from=build /app/packages/api/dist packages/api/dist/
-COPY --from=build /app/packages/api/drizzle packages/api/drizzle/
-RUN pnpm install --frozen-lockfile --prod
-
+FROM node:20-alpine AS production
 WORKDIR /app/packages/api
+COPY --from=build /out ./
+# The registry serves the canonical intents, found relative to the repo layout.
+COPY --from=build /app/packages/intents/canonical /app/packages/intents/canonical
 EXPOSE 3001
 CMD ["node", "dist/index.js"]

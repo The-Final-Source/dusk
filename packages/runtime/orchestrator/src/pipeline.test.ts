@@ -13,7 +13,7 @@ import { getActiveRun } from "./activeRun.js";
 import { readRuntimeEnv } from "./env.js";
 import type { TaskCall } from "./spawn.js";
 import { runImplement } from "./stateMachine.js";
-import type { RunImplementDeps } from "./types.js";
+import type { BeadProgress, RunImplementDeps } from "./types.js";
 
 /**
  * The pipeline against a REAL checkout: intents on disk and committed, an index
@@ -213,6 +213,18 @@ describe("going back to Step 4", () => {
     expect(result.error.kind).toBe("bead_intent_revision_needed");
     expect(result.error.message).toContain("changed nothing");
     expect(p.testRuns.length).toBeLessThanOrEqual(3);
+  });
+
+  test("a gate the Engineer cannot satisfy stops the bead after six identical rejections, not forty", async () => {
+    const seen: BeadProgress[] = [];
+    let line = 0;
+    const p = pipeline({}, { gate: () => ({ blocked: true, rejection: `malformed_sidecar at migrations/0001.sql.intent:${(line += 1)}` }), onProgress: (e) => void seen.push(e) });
+    const result = await p.run();
+    if (result.success) throw new Error("expected a stop");
+    expect(result.error.kind).toBe("bead_intent_revision_needed");
+    expect(result.error.message).toContain("rejected 6 drafts in a row");
+    expect(engineerCalls(p.calls)).toHaveLength(6);
+    expect(seen.filter((e) => e.step === "draft rejected by the gate")[0].sent_back_because).toContain("malformed_sidecar");
   });
 
   test("a test that never passes ends at the lifetime budget with every diagnosis", async () => {
