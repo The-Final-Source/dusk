@@ -2,14 +2,14 @@
 
 ## What This Project Is
 
-A constraint satisfaction system for spec-driven AI development. Three layers:
-1. **Constraint language** — Blocks (canonical patterns) + Intents (project compositions) express architectural intent as structured, composable, machine-verifiable constraints
-2. **Solver** — AI agents receive constraints via lifecycle hooks and produce conforming code
-3. **Verifier** — Multi-agent evaluation checks implementations against the full constraint set
+Dusk turns architectural intent into code that can be checked. Three layers:
+1. **Intents** — structured YAML clauses (subject, predicate, object) under `.ia/intents/`, authored through a dialog
+2. **Pipeline** — agents draft code one intent at a time; every statement is decorated with the intent it serves; a mechanical gate refuses undecorated writes
+3. **Verifier** — an independent, memoryless model call judges each claim; tests and project checks run before an atomic commit
 
 The core problem: specs are subjective, don't compose, and aren't verifiable. This system solves all three.
 
-RFCs: `docs/rfcs/001-mvp-rfc/` (proposal v5 + roadmap v4)
+RFCs: `docs/rfcs/001-mvp-rfc/` (v9 proposal, roadmap, implementation plan). Current behaviour: `openspec/specs/`.
 
 ## Tech Stack
 
@@ -18,7 +18,7 @@ RFCs: `docs/rfcs/001-mvp-rfc/` (proposal v5 + roadmap v4)
 | Language | TypeScript (strict, ES2022, ESM) |
 | Monorepo | pnpm workspaces + Turborepo |
 | API | Express + tRPC v11 + Zod |
-| Database | PostgreSQL 16 via Drizzle ORM (+ SQLite for embedded stores) |
+| Database | PostgreSQL 16 via Drizzle ORM (platform app only; the `dusk` CLI uses no database) |
 | Web | React 19 + Vite 6 + Tailwind CSS 4 + React Router 7 |
 | Auth | Auth0 (web: @auth0/auth0-react, mobile: expo-auth-session PKCE, API: jose JWKS) |
 | Mobile | Expo 54 + React Native + Expo Router v6 |
@@ -44,37 +44,34 @@ RFCs: `docs/rfcs/001-mvp-rfc/` (proposal v5 + roadmap v4)
 dusk/
 ├── packages/
 │   ├── api/              # Express + tRPC server (EXISTING — production-ready)
-│   │                     # Also hosts: registry API, block search, vetting routes
+│   │                     # Also hosts: read-only intent registry and metrics routes
 │   ├── web/              # React 19 SPA (EXISTING — production-ready)
-│   │                     # Also hosts: authoring UI, adherence dashboard, drift views
+│   │                     # Also hosts: registry, adherence and metrics views
 │   ├── shared/           # Zod schemas + inferred types (EXISTING — pure leaf)
 │   ├── hooks/            # tRPC React Query hooks + real-time sync (EXISTING)
 │   ├── mobile/           # Expo app (EXISTING)
 │   │
 │   ├── core/
-│   │   ├── schema/       # Types, validators, enums — Zod schemas for Block, Intent, Constraint,
-│   │   │                 # SourceMap, CompositionAudit, Verdict, etc. Pure leaf like shared.
-│   │   ├── parser/       # Read/write .block.yaml, intent.yaml, source-map.json, audit.json
-│   │   └── graph/        # Intent graph traversal, cycle detection, scope resolution
+│   │   ├── schema/       # Zod schemas for Intent, Verdict, trailers, config, errors. Pure leaf like shared.
+│   │   ├── parser/       # Read/write intent.yaml losslessly
+│   │   ├── decoration/   # Scan @intent markers (TS/JS, SQL, .intent sidecars, directory claims)
+│   │   ├── graph/        # Intent tree, relates_to graph, cycle detection
+│   │   └── index/        # Derived index over claims; static analysis
 │   │
-│   ├── engine/
-│   │   ├── composition/  # Blocks + intents → manifest/facets (token budgets, audit logging)
-│   │   ├── embeddings/   # Vector embedding + cosine similarity for constraints
-│   │   └── source-map/   # PostToolUse linking pipeline (annotation → LLM → deps → path → vector)
+│   ├── runtime/          # The pipeline, one package per concern:
+│   │                     # author, decomposer, orchestrator, worktree, short-cycle, long-cycle,
+│   │                     # test-runner, commit, merge, conflict-resolver, recovery-ladder,
+│   │                     # livelock-detection, cancel, implement-checkpoint, memory, skills,
+│   │                     # tool-scope, observability, verifier, benchmark (measurement + POC audit)
 │   │
 │   ├── delivery/
-│   │   ├── mcp-server/   # MCP tools for agent consumption (4 tools)
-│   │   └── hooks/        # Hook generators for Claude Code, Cursor, etc.
+│   │   ├── mcp-server/   # The dusk_* MCP tools
+│   │   └── pre-tool-use/ # The write gate (Claude Code PreToolUse hook)
 │   │
-│   ├── verification/
-│   │   ├── triage/       # Fast single-agent pre-filter
-│   │   ├── evaluator/    # Multi-agent evaluation + discourse (model diversity)
-│   │   ├── adherence/    # SQLite verdict state + rollup (mechanical/semantic separated)
-│   │   └── protocol/     # Bounded evaluation loop (finding set locks round 1)
-│   │
-│   ├── blocks/           # Canonical block library (.block.yaml files) — own package
-│   ├── fixtures/         # Evaluation fixtures (todo-intents, todo-baseline, seeded-benchmark)
-│   └── cli/              # Developer-facing CLI (ia init, validate, compose, verify, serve, etc.)
+│   ├── intents/          # Canonical intent library
+│   ├── fixtures/         # Seeded violations, worked example
+│   ├── test-harness/     # Shared test doubles
+│   └── cli/              # The `dusk` command, its role/skill assets, and the release bundle
 │
 ├── docs/rfcs/            # RFCs — source of truth for system design
 ├── openspec/             # OpenSpec workflow artifacts
@@ -85,12 +82,9 @@ dusk/
 └── envs/                 # Environment templates
 ```
 
-**Platform distribution:** The RFC proposes separate `packages/platform/` (registry, authoring, dashboard). Instead, these capabilities live in the **existing** packages following established patterns:
-- Registry API routes, block search/vetting → `packages/api` (new routers + services)
-- Authoring UI, adherence dashboard, drift visualization → `packages/web` (new views + components)
-- Shared types for platform features → `packages/shared` (new Zod schemas)
+**Platform distribution:** registry, authoring and dashboard features belong in the existing `api`, `web` and `shared` packages, not in a separate `packages/platform/`. v1 ships read-only skeletons.
 
-## Existing Package Dependency Graph
+## Platform Package Dependency Graph
 
 ```
 shared  ──→  api
@@ -108,30 +102,22 @@ shared  ──→  mobile
 
 | Entity | Format | Lifecycle | Location |
 |--------|--------|-----------|----------|
-| Block | .block.yaml | Human-authored, registry-stored | `packages/blocks/canonical/` |
-| Intent | intent.yaml | Human-authored, version-controlled | `.ia/intents/<name>/` |
-| Source Map | source-map.json | AI-maintained, version-controlled | `.ia/intents/<name>/` |
-| Composition Audit | audit.json | AI-maintained, version-controlled | `.ia/intents/<name>/` |
-| Adherence State | state.db (SQLite) | System-maintained, gitignored | `.ia/adherence/` |
-| Reverse Index | reverse-index.json | Derived, gitignored | `.ia/cache/` |
+| Intent | intent.yaml | Authored through `dusk author`, version-controlled | `.ia/intents/<path>/` |
+| Decoration | `@intent…` comments, `.intent` sidecars | Written with the code, version-controlled | next to the code |
+| Commit trailers | git trailers | Written by the pipeline | git history |
+| Trace stream | traces.jsonl | System-maintained, gitignored | `.ia/observability/` |
+| Run state | JSON, YAML, Markdown | System-maintained, gitignored | `.ia/runtime/` |
 
 ## Constraint Model
 
 - **Obligation levels:** `must` (defect) > `should` (warning) > `may` (option)
-- **Verifiability classes:** `mechanical` (pattern-matching, high accuracy) vs `semantic` (architectural reasoning, lower/variable accuracy)
-- Adherence reporting ALWAYS separates mechanical and semantic — never blend them
-- Composition distinguishes `additive` decisions (recoverable) from `destructive` decisions (data-loss risk) with different confidence thresholds (0.7 vs 0.9 default)
+- **Channels:** `mechanical` checks (gate, structural clauses, tests, project checks) vs `semantic` judgement (the Verifier; variable accuracy)
+- Reporting ALWAYS separates mechanical and semantic — never blend them
+- A missing or degraded model answer is `no_verdict`, never a pass and never a fail
 
-## Build Sequence (Sprints)
+## Status
 
-1. **Schema + First Blocks** — data model, Zod validators, parser, first 6 canonical blocks, CLI scaffolding
-2. **Intents + Graph + Fixtures** — 4 todo intents, graph traversal, cycle detection, fixture scaffolding
-3. **Composition Engine** — manifest/facet output, embeddings, black-box test suite
-4. **MCP Server + Hooks** — context delivery, source-map pipeline, lifecycle hooks, dogfooding
-5. **Verification Core + Benchmark** — triage, multi-agent eval, adherence, seeded-violation benchmark
-6. **Bounded Protocol + Full Loop** — convergence guarantees, stop hook live, comparison report
-7. **Real-World Validation** — 2+ weeks on production codebase
-8. **Ecosystem** — registry routes in api, authoring/dashboard views in web, incremental expansion
+Phases 1–5 of the v9 plan are archived under `openspec/changes/archive/`. Phase 6, a greenfield application built only through Dusk, is `openspec/changes/phase-6-greenfield-poc/`. Deferred work is listed in RFC Ch. 8.
 
 ## Behavioral Rules (Always Enforced)
 
