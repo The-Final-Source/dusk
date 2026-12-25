@@ -2,7 +2,7 @@ import { createAuthorRuntime, makeModelAuthorGenerator, type AuthorRuntime } fro
 import { readRuntimeEnv, spawnSubAgent, type TaskRunner } from "@dusk/runtime-orchestrator";
 import { claudeCodeAvailable, claudeCodeModelClient } from "@dusk/runtime-verifier";
 import { withTransportRetry } from "@dusk/runtime-benchmark";
-import { intentsDir, testPyramidSuffixes, type DuskError } from "@dusk/core-schema";
+import { intentsDir, modelForRole, testPyramidSuffixes, type DuskError } from "@dusk/core-schema";
 
 import { loadConfig } from "./project.js";
 
@@ -37,13 +37,15 @@ export type AuthorCliOptions = {
 };
 
 export function buildAmbientRuntime(root: string, clock: { now: () => number }): AuthorRuntime {
+  const config = loadConfig(root);
+  const model = modelForRole(config, "author");
   // timeoutMs 300s: Stage-4 drafting can emit a large generation (multiple intents
   // + triples across an accepted practice decomposition) that exceeds the default
   // 120s CLI wall-clock. The Verifier keeps the 120s default; only this heavier
   // Author path is widened. (The tool-loop that used to burn the turn budget into
   // error_max_turns is now prevented at the source by `--tools ""` per D.33, so no
   // maxTurns headroom is needed here.)
-  const modelClient = claudeCodeModelClient({ model: "claude-sonnet-4-6", timeoutMs: 300_000 });
+  const modelClient = claudeCodeModelClient({ model, timeoutMs: 300_000 });
   const taskRunner: TaskRunner = async (call) => {
     // Mirror the implement pipeline: a genuine transport blip (CLI timeout / spawn
     // failure) is a null observation, not content — retry it once rather than
@@ -52,10 +54,9 @@ export function buildAmbientRuntime(root: string, clock: { now: () => number }):
     // The prompt travels on stdin (`user`): `system` is a command-line argument,
     // which the OS caps at 128 KiB — a multi-intent dialog outgrows that.
     const completion = await withTransportRetry(() => modelClient.complete({ system: "", user: call.prompt, temperature: 0 }));
-    return { output: completion.text, model: "claude-sonnet-4-6", promptTokens: completion.usage.promptTokens, completionTokens: completion.usage.completionTokens, costUsd: completion.usage.costUsd ?? 0, latencyMs: 0 };
+    return { output: completion.text, model, promptTokens: completion.usage.promptTokens, completionTokens: completion.usage.completionTokens, costUsd: completion.usage.costUsd ?? 0, latencyMs: 0 };
   };
   const sessionId = `cli_author_${clock.now()}`;
-  const config = loadConfig(root);
   const project = { intentsDir: intentsDir(config), pyramidSuffixes: testPyramidSuffixes(config) };
   return createAuthorRuntime({
     rootDir: root,

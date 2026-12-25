@@ -12,7 +12,7 @@ import {
   UNAUTHORED_INTENT_REQUEST,
   UNAUTHORED_INTENT_SCOPE,
 } from "@dusk/fixtures";
-import { createAuthorRuntime, makeModelAuthorGenerator, readDialogState, type AuthorRuntime } from "@dusk/runtime-author";
+import { createAuthorRuntime, existingIntentLookup, makeModelAuthorGenerator, nextDraftingQuestion, readDialogState, type AuthorRuntime } from "@dusk/runtime-author";
 import { clearSnapshot, readRuntimeEnv, runImplement, spawnSubAgent, type RunImplementDeps, type TaskRunner } from "@dusk/runtime-orchestrator";
 import { claudeCodeAvailable, claudeCodeModelClient } from "@dusk/runtime-verifier";
 import { createMockGitWorktree, isTransportError, makeScriptedVerdictFactory, makeDuskTestCapture, type MockGitWorktree } from "@dusk/test-harness";
@@ -132,10 +132,14 @@ async function runPrimaryOnce(iteration: number): Promise<boolean> {
         result = await runtime.continue({ dialog_id: id, response: "accept the proposal", payload: { kind: "accept_practice_proposal" } });
       } else {
         const state = readDialogState(mg.repoDir, id);
-        const picked = state.success && state.value.intents_drafted.some((d) => d.pyramid_picked !== undefined);
-        result = picked
-          ? await runtime.continue({ dialog_id: id, response: "confirm", payload: { kind: "confirm_draft" } })
-          : await runtime.continue({ dialog_id: id, response: "unit tests only", payload: { layers: ["unit-tests"] } });
+        if (!state.success) return false;
+        const pending = nextDraftingQuestion(state.value, undefined, existingIntentLookup(mg.repoDir, ".ia/intents")).type;
+        result =
+          pending === "pyramid_pick"
+            ? await runtime.continue({ dialog_id: id, response: "unit tests only", payload: { layers: ["unit-tests"] } })
+            : pending === "reciprocal_edge"
+              ? await runtime.continue({ dialog_id: id, response: "yes, link both ways", payload: { kind: "confirm_reciprocal" } })
+              : await runtime.continue({ dialog_id: id, response: "confirm", payload: { kind: "confirm_draft" } });
       }
     }
     if (!result.success || !("finalize_ready" in result.value)) return false;

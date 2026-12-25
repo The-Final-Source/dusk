@@ -6,14 +6,13 @@ import {
   isTestIntentPath,
   rotatedTracePath,
   tracePath,
-  verifierEvidenceMaxLines,
   type DuskError,
   type Intent,
   type RuntimeResult,
   type SubAgentTrace,
   type Verdict,
 } from "@dusk/core-schema";
-import { verifyIntent, type ModelClient } from "@dusk/runtime-verifier";
+import { verifyRouted, type ModelClient } from "@dusk/runtime-verifier";
 import { activeBeadSummaries, getActiveRun, snapshotIndex, type BeadSummary } from "@dusk/runtime-orchestrator";
 import { listCheckpoints } from "@dusk/runtime-implement-checkpoint";
 
@@ -185,10 +184,11 @@ function verifyTargets(ctx: DuskContext, args: VerifyArgs): RuntimeResult<string
 
 /** The one place `dusk_verify` judges an intent — the seam for route-aware verification. */
 function verifyOne(ctx: DuskContext, intent: Intent, modelClient: ModelClient): Promise<RuntimeResult<Verdict>> {
-  return verifyIntent(intent, {
+  return verifyRouted(intent.id, {
     index: ctx.index,
+    intents: ctx.intents,
     readFile: ctx.readFile,
-    maxLines: verifierEvidenceMaxLines(ctx.config),
+    config: ctx.config,
     modelClient,
     systemPrompt: ctx.systemPrompt,
   });

@@ -1,5 +1,6 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { modelForRole } from "@dusk/core-schema";
 import { createContextSource, createDuskMcpServer, drainLiveRun, isRunLive, type WriteSurfaceDeps } from "@dusk/mcp-server";
 import {
   DEFAULT_VERIFIER_SYSTEM_PROMPT,
@@ -11,6 +12,7 @@ import { withTransportRetry } from "@dusk/runtime-benchmark";
 
 import { buildImplementDeps } from "./implement.js";
 import { buildAmbientRuntime } from "./author.js";
+import { loadConfig } from "./project.js";
 
 /**
  * `dusk mcp` — start the Dusk MCP server over stdio so an MCP host (Claude Code,
@@ -69,7 +71,7 @@ export function buildDuskServer(root: string, opts: McpServerOptions = {}): McpS
     return createDuskMcpServer(createContextSource(root));
   }
 
-  const rawModelClient = claudeCodeModelClient({ model: "claude-sonnet-4-6" });
+  const rawModelClient = claudeCodeModelClient({ model: modelForRole(loadConfig(root), "verifier") });
   const modelClient: ModelClient = { complete: (req) => withTransportRetry(() => rawModelClient.complete(req)) };
   const context = createContextSource(root, { modelClient, systemPrompt: DEFAULT_VERIFIER_SYSTEM_PROMPT });
 

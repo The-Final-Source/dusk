@@ -226,7 +226,7 @@ export function createDuskMcpServer(ctx: Source<DuskContext>, write?: Source<Wri
     server.registerTool(
       "dusk_author_start",
       {
-        description: "Open an intent-authoring dialog (RFC §5). entry_mode: full (Stage 1) | scoped_triple_edit (Stage 4, failing triple pre-loaded) | l2_recovery (Stage 3, proposal injected). Returns {dialog_id, stage, next_question}.",
+        description: "Open an intent-authoring dialog (RFC §5). entry_mode: full (Stage 1) | scoped_triple_edit (Stage 4, failing triple pre-loaded) | l2_recovery (Stage 3, proposal injected). Returns {dialog_id, stage, next_question}. Nothing is written under .ia/intents until dusk_author_finalize.",
         inputSchema: { request: z.string(), entry_mode: z.string().optional(), dialog_init: z.record(z.unknown()).optional() },
       },
       (args) => asTool(() => duskAuthorStart(author, args)),
@@ -234,7 +234,7 @@ export function createDuskMcpServer(ctx: Source<DuskContext>, write?: Source<Wri
     server.registerTool(
       "dusk_author_continue",
       {
-        description: "Advance an authoring dialog one turn. Returns {stage, next_question} or {finalize_ready: true}.",
+        description: "Advance an authoring dialog one turn. Returns {stage, next_question}, or {finalize_ready: true, stage, message} once every draft is confirmed — message summarises what finalize will write; show it to the user. Another response reopens the drafts.",
         inputSchema: { dialog_id: z.string(), response: z.string(), payload: z.record(z.unknown()).optional() },
       },
       (args) => asTool(() => duskAuthorContinue(author, args)),
@@ -242,7 +242,7 @@ export function createDuskMcpServer(ctx: Source<DuskContext>, write?: Source<Wri
     server.registerTool(
       "dusk_author_finalize",
       {
-        description: "Atomically commit every drafted intent and destroy the dialog. Returns {intents_created[]}.",
+        description: "Atomically commit every drafted intent and destroy the dialog. Returns {intents_created[], intents_updated[]}; an updated intent already existed and gained a relation or an edit. Commit them to git before dusk_implement.",
         inputSchema: { dialog_id: z.string() },
       },
       (args) => asTool(() => duskAuthorFinalize(author, args)),

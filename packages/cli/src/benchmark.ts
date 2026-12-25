@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
+  DEFAULT_MODEL,
   auditReportPath,
   benchmarkReportPath,
   benchmarkRunDir,
@@ -27,7 +28,7 @@ import {
 /**
  * `dusk benchmark` — the Phase-5 measurement surface (8.1). Sub-modes:
  *   (default)                  per-model sweep over the seeded fixture → BenchmarkReport
- *   --models <m1,m2,…>         models for the sweep (default claude-sonnet-4-6)
+ *   --models <m1,m2,…>         models for the sweep (default: the project default model)
  *   --calibrate-audit          calibrate + freeze audit-thresholds.json (calibration split ONLY)
  *   --audit-verifier-freshness the standing three-axis audit (refuses without frozen bars)
  *   --evaluate-dogfood         the deterministic go/no-go evaluation over the window data
@@ -42,7 +43,7 @@ export const BENCHMARK_HELP = `dusk benchmark [--models <m1,m2,…>] [--calibrat
   (per-model per-class accuracy, per-role latency/cost, cross-model agreement
   matrix) is a pure post-pass over that one manifest.
   Flags:
-    --models <list>             comma-separated model ids (default claude-sonnet-4-6)
+    --models <list>             comma-separated model ids (default ${DEFAULT_MODEL})
     --calibrate-audit           run the calibration split ONLY and write the frozen
                                 audit-thresholds.json with provenance (re-runnable;
                                 forbidden only AFTER scoring test data)
@@ -52,7 +53,7 @@ export const BENCHMARK_HELP = `dusk benchmark [--models <m1,m2,…>] [--calibrat
                                 pre-registered frozen thresholds
     --evaluate-dogfood          deterministic go/no-go evaluation of the dogfood
                                 window (gating = the four named thresholds only)
-  Example: dusk benchmark --models claude-sonnet-4-6
+  Example: dusk benchmark --models ${DEFAULT_MODEL}
   Example: dusk benchmark --calibrate-audit
   Example: dusk benchmark --audit-verifier-freshness
   Example: dusk benchmark --evaluate-dogfood
@@ -107,7 +108,7 @@ export async function runBenchmarkCli(root: string, args: string[], deps: Benchm
   if (args.includes("--calibrate-audit")) {
     const workDir = mkdtempSync(join(tmpdir(), "dusk-calibrate-"));
     try {
-      const model = (flagValue(args, "--models") ?? "claude-sonnet-4-6").split(",")[0];
+      const model = (flagValue(args, "--models") ?? DEFAULT_MODEL).split(",")[0];
       const call = realFixtureVerifierCall({ workDir, modelClient: modelClientFor(model) });
       const result = await calibrateAudit({ thresholdsPath: deps.thresholdsPath, root: deps.fixtureRoot, call, clock });
       if (!result.success) return { ok: false, text: errText("benchmark --calibrate-audit", result.error) };
@@ -123,7 +124,7 @@ export async function runBenchmarkCli(root: string, args: string[], deps: Benchm
   if (args.includes("--audit-verifier-freshness")) {
     const workDir = mkdtempSync(join(tmpdir(), "dusk-audit-"));
     try {
-      const model = (flagValue(args, "--models") ?? "claude-sonnet-4-6").split(",")[0];
+      const model = (flagValue(args, "--models") ?? DEFAULT_MODEL).split(",")[0];
       // Lazy client construction: the pre-registration refusals fire BEFORE
       // anything model-shaped exists (design D1).
       let realCall: ReturnType<typeof realFixtureVerifierCall> | undefined;
@@ -152,7 +153,7 @@ export async function runBenchmarkCli(root: string, args: string[], deps: Benchm
   }
 
   // Default: the per-model sweep + report post-passes.
-  const models = (flagValue(args, "--models") ?? "claude-sonnet-4-6").split(",").map((m) => m.trim()).filter(Boolean);
+  const models = (flagValue(args, "--models") ?? DEFAULT_MODEL).split(",").map((m) => m.trim()).filter(Boolean);
   const runId = `bench_${new Date(clock.now()).toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}`;
   const outDir = benchmarkRunDir(root, runId);
   const workDir = mkdtempSync(join(tmpdir(), "dusk-bench-"));
