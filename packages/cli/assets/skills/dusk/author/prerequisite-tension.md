@@ -41,8 +41,9 @@ Emit a tension with `classification: "prerequisite"`:
 - `target` — the proposed path of the missing intent (e.g. `app/db-client`,
   `app/bootstrap`, `auth/session`).
 - `excerpt` — what the request presupposes that the census lacks.
-- `resolution_options` — e.g. "author `<prerequisite>` first, then return to this
-  request" / "proceed now and author `<prerequisite>` separately".
+- `resolution_options` — `author_prerequisite_here` (draft it in this dialog too),
+  `author_prerequisite_first` (its own dialog, then return to this request), or
+  `proceed_without_prerequisite` (author it separately).
 
 In your `question`, recommend authoring the prerequisite(s) **first**, in
 dependency order. For the greenfield foundation that order is typically

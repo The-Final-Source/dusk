@@ -1,19 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
-import { duskError, err, ok, type DialogState, type Intent, type RuntimeResult } from "@dusk/core-schema";
-import { readIntentFile, serializeIntent } from "@dusk/core-parser";
+import { duskError, err, ok, type DialogState, type RuntimeResult } from "@dusk/core-schema";
+import { serializeIntent } from "@dusk/core-parser";
 
 import { destroyDialog } from "./dialogStore.js";
-import { draftToIntent, validateDrafts } from "./validateDraft.js";
+import { existingIntentLookup, intentFilePath } from "./existing.js";
+import { renderCommitted } from "./messages.js";
+import { planDrafts } from "./validateDraft.js";
 
 /**
  * Stage-5 atomic finalize (design D8). Every drafted intent is written via the
  * Phase-1 temp + rename semantics; if ANY single write fails, every pending
  * write is rolled back (temp files deleted, already-renamed targets restored)
- * and the dialog is PRESERVED so the user can fix and re-finalize. In-place
- * triple edits (`scoped_triple_edit`) replace the failing triple inside the
- * existing intent file — no new intent file is created.
+ * and the dialog is PRESERVED so the user can fix and re-finalize. The files
+ * come from `planDrafts` — the same plan Stage 4.5 validated: new intents are
+ * created, a draft of an existing intent patches or rewrites it, and an in-place
+ * triple edit (`scoped_triple_edit`) replaces one triple.
  */
 
 export type FinalizeFs = {
@@ -35,9 +38,18 @@ export type FinalizeInput = {
   fs?: FinalizeFs;
 };
 
+export type FinalizeOutcome = {
+  /** Every intent path this dialog authored into the tree (new and edited files). */
+  intents_created: string[];
+  /** The subset of `intents_created` whose file already existed and was edited. */
+  intents_updated: string[];
+  /** Runtime-composed commit report; exists only once every file is in place. */
+  message: string;
+};
+
 type PlannedWrite = { intentPath: string; finalPath: string; tempPath: string; content: string; original: string | null };
 
-export function finalizeDialog(input: FinalizeInput): RuntimeResult<{ intents_created: string[] }> {
+export function finalizeDialog(input: FinalizeInput): RuntimeResult<FinalizeOutcome> {
   const fs = input.fs ?? realFs;
   const { state } = input;
 
@@ -48,66 +60,19 @@ export function finalizeDialog(input: FinalizeInput): RuntimeResult<{ intents_cr
       recovery_hint: "the dialog is preserved — fix the cause and call dusk_author_finalize again",
     });
 
-  // ---- Re-validate (Stage 5 never sees a non-validating intent; defense-in-depth). ----
-  const violations = validateDrafts(state.intents_drafted);
+  // ---- Re-plan against the tree as it is NOW (it may have moved since Stage 4.5). ----
+  const { violations, writes } = planDrafts(state.intents_drafted, existingIntentLookup(input.rootDir, input.intentsDir));
   if (violations.length > 0) {
     const v = violations[0];
     return err(
       duskError("author_intent_schema_invalid", `drafted intent ${v.draft_id} failed validation at finalize: ${v.message}`, {
         recoverable: true,
         details: { failed_intent_path: v.draft_id, reason: v.message },
-        recovery_hint: "revise the draft via dusk_author_continue until Stage 4.5 passes, then finalize",
+        recovery_hint: "nothing was written — describe the fix via dusk_author_continue (this reopens drafting), confirm, then finalize",
       }),
     );
   }
-
-  // ---- Assemble the write plan. ----
-  const plan: PlannedWrite[] = [];
-  for (const draft of state.intents_drafted) {
-    // Pure Stage-2 scaffolds (no id, no triples) carry bookkeeping only — nothing to write.
-    if (draft.in_place_edit) {
-      const target = draft.in_place_edit.target_intent_path;
-      const finalPath = join(input.rootDir, input.intentsDir, target, "intent.yaml");
-      if (!existsSync(finalPath)) {
-        return err(partialFailure(target, `in-place edit target ${finalPath} does not exist`));
-      }
-      const loaded = readIntentFile(finalPath, target);
-      if (!loaded.success) {
-        return err(partialFailure(target, `in-place edit target failed to parse: ${loaded.errors[0]?.message ?? "unknown"}`));
-      }
-      const edited = draft.triples?.find((t) => t.id === draft.in_place_edit!.triple_id);
-      if (!edited) return err(partialFailure(target, `draft is missing the edited triple "${draft.in_place_edit.triple_id}"`));
-      const merged: Intent = {
-        ...loaded.intent,
-        triples: (loaded.intent.triples ?? []).map((t) => (t.id === edited.id ? edited : t)),
-      };
-      plan.push({
-        intentPath: target,
-        finalPath,
-        tempPath: `${finalPath}.tmp-author-${process.pid}`,
-        content: serializeIntent(merged),
-        original: readFileSync(finalPath, "utf8"),
-      });
-      continue;
-    }
-
-    if (draft.id === undefined && draft.triples === undefined && draft.antecedent === undefined) continue; // scaffold
-
-    const intent = draftToIntent(draft);
-    if (!intent) {
-      return err(
-        duskError("author_intent_schema_invalid", `drafted intent ${draft.id ?? "(draft)"} failed v2 schema validation at finalize`, {
-          recoverable: true,
-          details: { failed_intent_path: draft.id ?? null },
-        }),
-      );
-    }
-    const finalPath = join(input.rootDir, input.intentsDir, intent.id, "intent.yaml");
-    const original = existsSync(finalPath) ? readFileSync(finalPath, "utf8") : null;
-    plan.push({ intentPath: intent.id, finalPath, tempPath: `${finalPath}.tmp-author-${process.pid}`, content: serializeIntent(intent), original });
-  }
-
-  if (plan.length === 0) {
+  if (writes.length === 0) {
     return err(
       duskError("author_stage_invalid_response", "the dialog has no drafted intents to finalize", {
         recoverable: true,
@@ -115,6 +80,17 @@ export function finalizeDialog(input: FinalizeInput): RuntimeResult<{ intents_cr
       }),
     );
   }
+
+  const plan: PlannedWrite[] = writes.map(({ intent }) => {
+    const finalPath = intentFilePath(input.rootDir, input.intentsDir, intent.id);
+    return {
+      intentPath: intent.id,
+      finalPath,
+      tempPath: `${finalPath}.tmp-author-${process.pid}`,
+      content: serializeIntent(intent),
+      original: existsSync(finalPath) ? readFileSync(finalPath, "utf8") : null,
+    };
+  });
 
   // ---- Phase A: write every temp sibling (no target touched on failure). ----
   const written: PlannedWrite[] = [];
@@ -150,5 +126,9 @@ export function finalizeDialog(input: FinalizeInput): RuntimeResult<{ intents_cr
 
   // ---- Success: destroy the dialog (single atomic transaction completed). ----
   destroyDialog(input.rootDir, state.dialog_id);
-  return ok({ intents_created: plan.map((w) => w.intentPath) });
+  return ok({
+    intents_created: plan.map((w) => w.intentPath),
+    intents_updated: writes.filter((w) => w.previous !== null).map((w) => w.intent.id),
+    message: renderCommitted(state.dialog_id, writes),
+  });
 }
