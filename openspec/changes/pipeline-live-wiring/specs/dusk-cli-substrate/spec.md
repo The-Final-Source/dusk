@@ -19,6 +19,15 @@
 - **THEN** every call succeeds and the new intent is listed
 - **AND** every stdout line is a JSON-RPC message
 
+### Requirement: `dusk verify` fails legibly
+
+`dusk verify <scope|path>` SHALL exit non-zero with a message when the argument is neither an intent scope nor an existing path, and when the path carries no decorations. A failed model call SHALL be reported on one line that names the intent and the cause, with the verdicts reached so far, never as a stack trace.
+
+#### Scenario: An unknown scope is not a silent success
+
+- **WHEN** `dusk verify no/such/scope` runs
+- **THEN** it exits non-zero, says what was not found, and makes no model call
+
 ## MODIFIED Requirements
 
 ### Requirement: `dusk init` installs the gate idempotently and never clobbers
@@ -60,3 +69,22 @@
 
 - **WHEN** the installed handler blocks an undecorated `Write` but approves an `Edit` with the same effect
 - **THEN** `--check-hook` exits 3 naming the `Edit`
+
+### Requirement: `dusk validate` reports defects with file:line precision
+
+`dusk validate [scope]` SHALL validate all intents, or those at or under `scope` (an intent path, or a path into the intents directory), and report each defect with its `file:line`, exiting non-zero on any defect and 0 when clean. The line SHALL be that of the offending triple or field. Beyond the schema it SHALL report: an antecedent that references an intent, aspect or glob that does not exist, since the rule could never apply; and a cycle over the `relates_to` kinds that impose an order (`parent`, `implies`, `supersedes`). A `scope` that matches no intent SHALL be a failure. (Plan P1-T19.)
+
+#### Scenario: Malformed intents are located precisely
+
+- **WHEN** an intent missing `obligation` and a triple missing `predicate` are validated
+- **THEN** `dusk validate` exits non-zero naming each defect with its `file:line`, and exits 0 once both are fixed
+
+#### Scenario: A scope that matches nothing fails
+
+- **WHEN** `dusk validate no/such/intent` runs
+- **THEN** it exits non-zero with a message that names the argument
+
+#### Scenario: A dead rule is a defect
+
+- **WHEN** a `compose: implies` intent's antecedent names an intent the project does not have
+- **THEN** the defect is reported at the line of that antecedent's `object`
