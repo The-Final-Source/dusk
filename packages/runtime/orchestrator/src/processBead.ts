@@ -109,7 +109,12 @@ export async function processBead(ctx: RunContext, input: BeadInput): Promise<Be
   // An intent the graph pulled in that already has claims may well be satisfied: ask before redrafting it.
   let verifyFirst = input.verifyFirst ?? (feedback === null && !ctx.seeds.has(primary) && isClaimed(before, primary));
 
-  const status = (s: Parameters<typeof setBeadStatus>[2], step: string): void => setBeadStatus(ctx.run, beadId, s, step);
+  const progress = (step: string, because?: string): void =>
+    deps.onProgress?.({ bead_id: beadId, intent_path: primary, step, ...(because ? { sent_back_because: because } : {}) });
+  const status = (s: Parameters<typeof setBeadStatus>[2], step: string): void => {
+    setBeadStatus(ctx.run, beadId, s, step);
+    progress(step);
+  };
   const stop = (error: DuskError, resume: Partial<BeadResume> = {}): BeadResult => ({
     success: false,
     error,
@@ -156,6 +161,7 @@ export async function processBead(ctx: RunContext, input: BeadInput): Promise<Be
     feedback = reason;
     verifyFirst = false;
     diagnoses.push(reason);
+    progress("sent back to Step 4", reason);
     const report = detectLivelock({ beadId, observations, resolveTriple });
     const tick = resolveTickPrecedence({ livelockReport: report, budgetExhausted: lifetime >= deps.lifetimeMax });
     if (tick.kind === "livelock") return onLivelock(tick.report);

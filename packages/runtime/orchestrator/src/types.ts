@@ -51,7 +51,11 @@ export type RunImplementDeps = {
   resolveCommit?: (repoDir: string, ref: string) => string;
   /** Called when a Test-Verifier livelock is detected (the report is also persisted with the paused bead). */
   onLivelock?: (report: TestVerifierLivelockReport) => void;
+  /** Called as each bead moves through the pipeline, and with the reason whenever one is sent back. */
+  onProgress?: (progress: BeadProgress) => void;
 };
+
+export type BeadProgress = { bead_id: string; intent_path: string; step: string; sent_back_because?: string };
 
 /** `resumeToken` is a checkpoint token (`rt_…`) or a paused bead's id (`bd_…`). */
 export type RunImplementRequest = { request?: string; resumeToken?: string; scopeHint?: string[] };

@@ -194,6 +194,18 @@ describe("going back to Step 4", () => {
     expect(engineerCalls(p.calls).at(-1)!.prompt).toContain("expected [] to have length 2");
   });
 
+  test("progress is reported step by step, with the reason a bead went back", async () => {
+    const seen: string[] = [];
+    const p = pipeline(
+      { engineer: (call, n) => (draft(call), write(call.workspaceDir!, "src/n.ts", `export const n = ${n};\n`)), tests: (n) => (n === 1 ? suite(1, 1, "expected 1 to be 2") : suite(2, 0)) },
+      { onProgress: (e) => void seen.push(`${e.intent_path}: ${e.step}${e.sent_back_because ? ` (${e.sent_back_because})` : ""}`) },
+    );
+    expect((await p.run()).success).toBe(true);
+    expect(seen[0]).toBe("api/list: Step 4 — short cycle");
+    expect(seen.find((line) => line.includes("sent back"))).toContain("expected 1 to be 2");
+    expect(seen.at(-1)).toBe("api/list/unit-tests: Step 7 — committed");
+  });
+
   test("an Engineer that is told what is wrong and changes nothing is stopped, not looped", async () => {
     const p = pipeline({ tests: () => suite(0, 1) });
     const result = await p.run();

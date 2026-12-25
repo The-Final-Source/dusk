@@ -1,7 +1,7 @@
 import { duskError, modelForRole, type DuskConfig, type DuskError } from "@dusk/core-schema";
 import { loadProjectContext } from "@dusk/mcp-server";
 import { withTransportRetry } from "@dusk/runtime-benchmark";
-import { readRuntimeEnv, runImplement, type RunImplementDeps, type TaskRunner } from "@dusk/runtime-orchestrator";
+import { readRuntimeEnv, runImplement, type BeadProgress, type RunImplementDeps, type TaskRunner } from "@dusk/runtime-orchestrator";
 import { readBudgets } from "@dusk/runtime-short-cycle";
 import { DEFAULT_VERIFIER_SYSTEM_PROMPT, claudeCodeAvailable, claudeCodeModelClient, verifyRouted, type ModelClient } from "@dusk/runtime-verifier";
 
@@ -116,6 +116,12 @@ function parseArgs(rest: string[]): { request?: string; resume?: string; scopeHi
   };
 }
 
+/** One line per pipeline step, on stderr: a run takes minutes, and stdout carries only the result. */
+export function renderProgress({ intent_path, step, sent_back_because }: BeadProgress): string {
+  const because = sent_back_because?.trim().split("\n")[0].slice(0, 200);
+  return `[${intent_path}] ${step}${because ? `: ${because}` : ""}\n`;
+}
+
 /** Everything the caller can act on: what happened, what landed, what is left, and how to go on. */
 function renderError(error: DuskError): string {
   const details = (error.details ?? {}) as { landed_commits?: Array<{ bead_id: string; commit_sha: string }>; remaining_intents?: string[]; warnings?: string[]; resume_token?: string; suggested_dialog_seed?: string };
@@ -146,7 +152,10 @@ export async function runImplementCli(root: string, rest: string[], opts: { cloc
     return { ok: false, text: renderError(duskError("config_invalid", e instanceof Error ? e.message : String(e), { recoverable: true })) };
   }
 
-  const result = await runImplement(resume ? { resumeToken: resume } : { request, ...(scopeHint ? { scopeHint } : {}) }, deps);
+  const result = await runImplement(resume ? { resumeToken: resume } : { request, ...(scopeHint ? { scopeHint } : {}) }, {
+    ...deps,
+    onProgress: (progress) => process.stderr.write(renderProgress(progress)),
+  });
   if (!result.success) return { ok: false, text: renderError(result.error) };
   const s = result.value;
   return {
