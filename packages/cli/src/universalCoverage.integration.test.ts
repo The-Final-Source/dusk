@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { loadProjectContext } from "@dusk/mcp-server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { gateWorktreeEdits } from "./implement.js";
+import { loadConfig } from "./project.js";
+import { gateWorktreeEdits } from "./worktreeGate.js";
 import { runStaticAnalysis } from "./doctorStaticAnalysis.js";
 
 // universal-decoration-coverage §8 — one end-to-end fixture composing §1–§7:
@@ -32,6 +33,8 @@ beforeEach(() => {
   write("dusk.config.yml", "version: 1\n");
   write(".ia/intents/api/handler/intent.yaml", intentYaml("api/handler"));
   write(".ia/intents/pkg/manifest/intent.yaml", intentYaml("pkg/manifest"));
+  execFileSync("git", ["-C", dir, "add", "-A"]);
+  execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "scaffold"]);
   // comment-bearing file, decorated inline
   write("src/handler.ts", "// @intent api/handler\nexport const handler = () => 1;\n");
   // comment-less file, covered by a whole-file sidecar
@@ -65,11 +68,11 @@ describe("universal-decoration-coverage — end-to-end", () => {
   });
 
   test("the gate passes when fully covered, blocks on an introduced gap (at the target line)", () => {
-    expect(gateWorktreeEdits(dir)).toEqual({ blocked: false });
+    expect(gateWorktreeEdits(dir, loadConfig(dir))).toEqual({ blocked: false });
 
     // Introduce a gap: claim only /name, leaving "version" (line 3) uncovered.
     write("package.json.intent", JSON.stringify({ schema_version: 1, target: "package.json", claims: [{ anchor: "/name", marker: "intent", intent_path: "pkg/manifest" }] }));
-    const blocked = gateWorktreeEdits(dir);
+    const blocked = gateWorktreeEdits(dir, loadConfig(dir));
     expect(blocked.blocked).toBe(true);
     expect(blocked.rejection).toContain("uncovered_target_lines");
     expect(blocked.rejection).toContain("package.json:3");

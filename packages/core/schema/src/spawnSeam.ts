@@ -35,6 +35,12 @@ export type SpawnParams = {
   beadId?: string;
   dialogId?: string;
   sessionId: string;
+  /**
+   * The checkout this sub-agent works in (the bead's worktree package dir). It is
+   * carried explicitly on every bead spawn: resolving it from ambient run state
+   * silently fell back to the user's main checkout.
+   */
+  workspaceDir?: string;
   /** Step-specific input contract instance, already formatted as text. */
   input: string;
   iterationNumber?: number;

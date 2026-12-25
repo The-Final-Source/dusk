@@ -7,6 +7,7 @@ import {
   level3Freeze,
   level4Abort,
   type DiagnosisEntry,
+  type FreezeResumeState,
   type Level1Outcome,
   type Level2Outcome,
   type Level3Outcome,
@@ -44,7 +45,7 @@ export type RecoveryLadderInput = {
   /** Injectable freeze writer; throwing drives L4 (disk-error injection). */
   freezeWriter?: (path: string, content: string) => void;
   /** When freezing (L3), the resume record to persist for `dusk implement --resume`. */
-  freezeResume?: { intent_paths: string[]; lifetime_iter: number; branch: string };
+  freezeResume?: Omit<FreezeResumeState, "bead_id">;
 };
 
 export function runRecoveryLadder(input: RecoveryLadderInput): RuntimeResult<RecoveryOutcome> {

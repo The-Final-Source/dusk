@@ -8,5 +8,6 @@ export function betaEntry(): string {
 
 // @intent demo/gamma [do-gamma]
 function gammaTail(): string {
+  // @intent demo/gamma [do-gamma]
   return "gamma";
 }

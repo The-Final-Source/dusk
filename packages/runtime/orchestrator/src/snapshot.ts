@@ -6,8 +6,8 @@ import type { DecorationRecord } from "@dusk/core-decoration";
 
 /**
  * Session-snapshot index (RFC §2.10; design D1). Built ONCE at pipeline entry by
- * querying the Phase-1 derived-index against the merge-base commit (default
- * `origin/main`). Frozen for the run's lifetime and identified by
+ * querying the Phase-1 derived-index against the base commit (default: the
+ * current checkout's `HEAD`). Frozen for the run's lifetime and identified by
  * `index_snapshot_id = sha256(merge_base_commit + index_serialization)`. Every
  * `SubAgentTrace` carries the id. The query interface is the unchanged Phase-1 D6
  * contract — only the backing store (this frozen snapshot + per-bead deltas)
@@ -19,27 +19,23 @@ export type SessionSnapshot = {
   id: string;
   /** The resolved merge-base commit SHA the snapshot was derived from. */
   mergeBaseCommit: string;
-  /** The ref the merge-base was resolved from (e.g. `origin/main`). */
+  /** The ref the merge-base was resolved from (default `HEAD`). */
   baseRef: string;
   /** The frozen derived-index (Phase-1 query interface). */
   index: DerivedIndex;
 };
 
-export const DEFAULT_BASE_REF = "origin/main";
-
 /**
- * Ordered fallbacks for the DEFAULT base ref. A dusk-monorepo checkout resolves
- * `origin/main`; a fresh STANDALONE repo (the greenfield POC) has no remote, so
- * the merge-base is the local trunk / current tip. An EXPLICIT `--base-ref` is
- * never subject to this fallback (it resolves strictly or fails).
+ * The run's base is the commit the user is ON. The index is read from this
+ * checkout and landed work merges back into it, so basing worktrees on any other
+ * commit (formerly `origin/main`) judged one tree while editing another. An
+ * explicit `--base-ref` still overrides, strictly.
  */
-export const DEFAULT_BASE_REF_FALLBACKS: string[] = ["origin/main", "main", "HEAD"];
+export const DEFAULT_BASE_REF = "HEAD";
 
 /**
  * Resolve a ref to a commit SHA via real git. stderr is captured (not inherited)
- * so a probe that misses during the default-base-ref fallback doesn't leak a
- * spurious `fatal: ambiguous argument 'origin/main'` line into a clean run log;
- * a genuine failure still surfaces via the thrown error's message.
+ * so a failure surfaces once, via the thrown error's message.
  */
 export function resolveCommit(repoDir: string, ref: string): string {
   return execFileSync("git", ["rev-parse", ref], { cwd: repoDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -109,28 +105,12 @@ export type BuildSnapshotDeps = {
 /** Build a fresh session snapshot from the merge-base. */
 export function buildSessionSnapshot(deps: BuildSnapshotDeps): SessionSnapshot {
   const resolve = deps.resolveCommit ?? resolveCommit;
-  let baseRef: string;
+  const baseRef = deps.baseRef ?? DEFAULT_BASE_REF;
   let mergeBaseCommit: string;
-  if (deps.baseRef) {
-    // Explicit base ref — strict (resolves or throws honestly).
-    baseRef = deps.baseRef;
+  try {
     mergeBaseCommit = resolve(deps.repoDir, baseRef);
-  } else {
-    // Default — try fallbacks in order so a standalone repo (no remote) works.
-    const resolved = DEFAULT_BASE_REF_FALLBACKS.map((ref) => {
-      try {
-        return { ref, sha: resolve(deps.repoDir, ref) };
-      } catch {
-        return null;
-      }
-    }).find((x): x is { ref: string; sha: string } => x !== null);
-    if (!resolved) {
-      throw new Error(
-        `cannot resolve a base ref for the session snapshot (tried ${DEFAULT_BASE_REF_FALLBACKS.join(", ")}) — is this a git repo with at least one commit?`,
-      );
-    }
-    baseRef = resolved.ref;
-    mergeBaseCommit = resolved.sha;
+  } catch (e) {
+    throw new Error(`cannot resolve base ref "${baseRef}" for the session snapshot — is this a git repo with at least one commit? (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`);
   }
   const index = deps.buildIndex();
   return { id: computeSnapshotId(mergeBaseCommit, index), mergeBaseCommit, baseRef, index };

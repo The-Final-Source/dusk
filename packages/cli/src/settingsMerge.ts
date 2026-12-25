@@ -5,6 +5,9 @@ export const DUSK_MARKER = "dusk-pre-tool-use-gate";
 // firing-shape check to reject stale v1 installs instead of green-lighting them.
 export const DUSK_MANAGED = "v2";
 
+/** Every Claude Code tool that writes a file. One missing from the matcher is an ungated write path. */
+export const GATED_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
+
 export type ConflictChoice = "append" | "replace" | "abort";
 /** Resolve a conflict with an existing non-Dusk Write/Edit hook. The real CLI prompts; tests inject. */
 export type ConflictResolver = (existingCommand: string) => ConflictChoice;
@@ -30,9 +33,7 @@ type HookEntry = Record<string, unknown> & {
  * the gate failed OPEN. Fixed to the real schema.)
  */
 function duskEntry(command: string): HookEntry {
-  // MultiEdit matches the matcher substring and writes code — it MUST be gated;
-  // listing it explicitly is honest about what the gate receives.
-  return { _dusk_managed: DUSK_MANAGED, _dusk_marker: DUSK_MARKER, matcher: "Write|Edit|MultiEdit", hooks: [{ type: "command", command }] };
+  return { _dusk_managed: DUSK_MANAGED, _dusk_marker: DUSK_MARKER, matcher: GATED_TOOLS.join("|"), hooks: [{ type: "command", command }] };
 }
 
 /** The command of a hook entry, reading the Claude Code shape first, then the legacy flat shape. */
@@ -41,6 +42,8 @@ export function hookEntryCommand(entry: HookEntry): string {
 }
 
 function matchesWriteEdit(entry: HookEntry): boolean {
+  // Claude Code shape: no matcher (or "*") runs for every tool, Write and Edit included.
+  if (Array.isArray(entry.hooks) && (entry.matcher === undefined || entry.matcher === "" || entry.matcher === "*")) return true;
   // Claude Code shape: a `matcher` regex that hits Write or Edit.
   if (typeof entry.matcher === "string" && /write|edit/i.test(entry.matcher)) return true;
   // Legacy shape: a flat command entry scoped to Write/Edit tools.
@@ -61,6 +64,32 @@ export function isClaudeCodeFiringShape(entry: HookEntry): boolean {
   return matcherHits && hasCommandHook;
 }
 
+/** The gated tools a hook entry's matcher does NOT cover. */
+export function uncoveredTools(entry: HookEntry): string[] {
+  let matcher: RegExp;
+  try {
+    matcher = new RegExp(`^(?:${entry.matcher ?? ""})$`);
+  } catch {
+    return [...GATED_TOOLS];
+  }
+  return GATED_TOOLS.filter((tool) => !matcher.test(tool));
+}
+
+const preToolUseEntries = (settings: Record<string, unknown>): HookEntry[] => {
+  const list = (settings.hooks as Record<string, unknown> | undefined)?.PreToolUse;
+  return Array.isArray(list) ? (list as HookEntry[]).filter((entry) => typeof entry === "object" && entry !== null) : [];
+};
+
+export const findDuskEntry = (settings: Record<string, unknown>): HookEntry | undefined =>
+  preToolUseEntries(settings).find((entry) => entry._dusk_marker === DUSK_MARKER);
+
+/** The command of a foreign Write/Edit hook the install would sit beside, if there is one to ask about. */
+export function findHookConflict(settings: Record<string, unknown>): string | null {
+  if (findDuskEntry(settings)) return null;
+  const foreign = preToolUseEntries(settings).find(matchesWriteEdit);
+  return foreign ? hookEntryCommand(foreign) : null;
+}
+
 /**
  * Idempotently merge the Dusk PreToolUse hook into a settings object, matched by `_dusk_marker`
  * (never by array position). On conflict with a foreign Write/Edit hook, the resolver chooses
@@ -75,7 +104,8 @@ export function mergeHook(settings: Record<string, unknown>, hookCommand: string
 
   const existingIndex = list.findIndex((entry) => entry?._dusk_marker === DUSK_MARKER);
   if (existingIndex >= 0) {
-    list[existingIndex] = duskEntry(hookCommand);
+    const replaced = list[existingIndex]._dusk_replaced;
+    list[existingIndex] = { ...duskEntry(hookCommand), ...(replaced !== undefined ? { _dusk_replaced: replaced } : {}) };
     return { settings: next, action: "idempotent" };
   }
 

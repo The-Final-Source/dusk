@@ -24,6 +24,8 @@ export type VerifierSpawnContext = {
   /** The specific aspect/triple under evaluation, when scoped. */
   aspectId?: string;
   beadId?: string;
+  /** The checkout the evidence lives in (the bead's worktree package dir). Absent outside a bead. */
+  workspaceDir?: string;
   sessionId: string;
   iterationNumber?: number;
   /** The verbatim assembled prompt (the double ignores it; the real factory may not need it). */

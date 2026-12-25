@@ -6,9 +6,8 @@ import { isTestIntentPath, testPyramidSuffixes } from "@dusk/core-schema";
 import { loadProjectContext } from "@dusk/mcp-server";
 import { runGate } from "@dusk/pre-tool-use";
 import { realTestPrepassVerdict } from "@dusk/runtime-benchmark";
-import type { ModelClient } from "@dusk/runtime-verifier";
+import { chooseVerifierRoute, type ModelClient } from "@dusk/runtime-verifier";
 
-import { chooseVerifierRoute } from "./implement.js";
 
 // D.32 end-to-end (zero-model): the silent-accept is structurally impossible and
 // the suffix-based and marker-based consumers agree under the enforced invariant.

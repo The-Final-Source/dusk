@@ -43,7 +43,9 @@ separate leaf so transports can vary.
 
 ## How to present the proposal
 
-1. Name the pattern and the decomposition (paths you would create).
+1. Name the pattern and the decomposition (paths you would create). A path that
+   only groups others is a directory, not an intent: give a parent an intent only
+   when it has verifiable clauses of its own.
 2. Quote the 2–4 load-bearing clauses you would draft, in triple-ready
    phrasing (affirmative slots; polarity called out explicitly).
 3. State what you are NOT including and why, so selective acceptance has

@@ -1,30 +1,32 @@
 import { execFileSync } from "node:child_process";
 
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { duskError, err, ok, type BeadDag, type RuntimeResult } from "@dusk/core-schema";
 import { worktreePathFor } from "@dusk/runtime-worktree";
 
-import { resolveConflictedFiles } from "./resolveConflict.js";
+import { resolveConflictedFile } from "./resolveConflict.js";
 import { topoOrder } from "./topo.js";
 
 /**
- * Step-8 worktree merge (RFC §6.8; design D11; 11.2 / P3-T20). Walks the bead DAG
- * in topological order and lands each `dusk/<bead-id>` branch on main, removing
- * its worktree + branch after a successful land. A genuine conflict surfaces as
- * `merge_conflict_unresolvable` (the decorator-aware Conflict Resolver engages on
- * decorated regions; equal-specificity ties leave TODO markers for human review).
+ * Step-8 worktree merge (RFC §6.8; design D11; 11.2 / P3-T20). Lands each
+ * `dusk/<bead-id>` branch on the current branch in topological order, removing its
+ * worktree + branch after a successful land.
+ *
+ * On a conflict, git has already combined everything that does not overlap; the
+ * decorator-aware Conflict Resolver decides ONLY the overlapping hunks. An
+ * equal-specificity tie keeps BOTH sides between conflict markers under a TODO
+ * and leaves the merge open for a human — nobody's work is ever discarded silently.
  */
 
 export type GitRunner = (cwd: string, args: string[]) => string;
 
-const defaultGit: GitRunner = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const defaultGit: GitRunner = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 }).trim();
 
 export type MergeInput = {
   repoDir: string;
   dag: BeadDag;
   gitRunner?: GitRunner;
+  /** Land these beads' commits but keep their worktree + branch (a paused bead still needs them). */
+  keepWorktrees?: string[];
 };
 
 export type MergeResult = {
@@ -32,12 +34,23 @@ export type MergeResult = {
   rebasedOrder: string[];
   /** Branches whose worktrees were removed after landing. */
   removedWorktrees: string[];
+  /** Conflicts the resolver decided — surfaced to the operator, never silent. */
+  resolvedConflicts: Array<{ bead_id: string; file: string; reason: string }>;
+};
+
+const gitErrorText = (e: unknown): string => {
+  const { stderr, stdout } = e as { stderr?: Buffer | string; stdout?: Buffer | string };
+  return [stderr, stdout].map((x) => String(x ?? "").trim()).filter(Boolean).join("\n") || (e instanceof Error ? e.message : String(e));
 };
 
 export function runMerge(input: MergeInput): RuntimeResult<MergeResult> {
   const git = input.gitRunner ?? defaultGit;
   const order = topoOrder(input.dag);
+  const keep = new Set(input.keepWorktrees ?? []);
   const removed: string[] = [];
+  const resolvedConflicts: MergeResult["resolvedConflicts"] = [];
+  // Conflicted paths are repo-root-relative even when the project is a sub-package.
+  const topLevel = git(input.repoDir, ["rev-parse", "--show-toplevel"]);
 
   for (const beadId of order) {
     const branch = `dusk/${beadId}`;
@@ -48,31 +61,30 @@ export function runMerge(input: MergeInput): RuntimeResult<MergeResult> {
     } catch {
       continue;
     }
+    const unlanded = (message: string, details: Record<string, unknown>, hint: string) =>
+      err(duskError("merge_conflict_unresolvable", message, { recoverable: false, bead_id: beadId, step: 8, details: { branch, ...details }, recovery_hint: hint }));
+
     try {
-      // Land the bead's commit on main (topologically; main advances each step).
       git(input.repoDir, ["merge", "--no-edit", branch]);
-    } catch {
-      // Real conflict: spawn the decorator-aware Conflict Resolver (RFC §6.8).
-      const conflictedFiles = git(input.repoDir, ["diff", "--name-only", "--diff-filter=U"]).split("\n").map((l) => l.trim()).filter(Boolean);
-      const resolutions = resolveConflictedFiles(input.repoDir, conflictedFiles, git);
-      const ties = resolutions.filter((r) => r.kind === "tie");
-      if (ties.length > 0) {
-        // Equal-specificity ties become TODO markers; the merge fails for human review.
-        for (const tie of ties) if (tie.kind === "tie") writeFileSync(join(input.repoDir, tie.file), `${tie.todo}\n`, "utf8");
-        return err(
-          duskError("merge_conflict_unresolvable", `equal-specificity decoration conflict rebasing ${branch}; TODO markers written for human review`, {
-            recoverable: false,
-            bead_id: beadId,
-            step: 8,
-            details: { branch, tie_files: ties.map((t) => t.file) },
-          }),
-        );
+    } catch (mergeError) {
+      const conflicted = git(topLevel, ["diff", "--name-only", "--diff-filter=U", "-z"]).split("\0").filter(Boolean);
+      if (conflicted.length === 0) {
+        // Not a content conflict: git refused to start (e.g. uncommitted local changes in the way).
+        return unlanded(`git could not merge ${branch}: ${gitErrorText(mergeError)}`, {}, `clear the obstacle git names, then \`git merge ${branch}\``);
       }
-      // Every conflict had a more-specific winner — resolve and complete the merge.
+      const resolutions = conflicted.map((file) => resolveConflictedFile(topLevel, file, git));
+      const ties = resolutions.filter((r) => r.kind === "tie");
       for (const r of resolutions) {
         if (r.kind !== "prefer") continue;
-        git(input.repoDir, ["checkout", r.side === "ours" ? "--ours" : "--theirs", "--", r.file]);
-        git(input.repoDir, ["add", "--", r.file]);
+        git(topLevel, ["add", "--", r.file]);
+        resolvedConflicts.push({ bead_id: beadId, file: r.file, reason: r.reason });
+      }
+      if (ties.length > 0) {
+        return unlanded(
+          `equal-specificity decoration conflict merging ${branch}; both sides are kept between conflict markers under a TODO for human review`,
+          { tie_files: ties.map((t) => t.file) },
+          `edit ${ties.map((t) => t.file).join(", ")}, \`git add\` them and \`git commit\` — or \`git merge --abort\``,
+        );
       }
       try {
         git(input.repoDir, ["commit", "--no-edit"]);
@@ -82,20 +94,13 @@ export function runMerge(input: MergeInput): RuntimeResult<MergeResult> {
         } catch {
           /* nothing to abort */
         }
-        return err(
-          duskError("merge_conflict_unresolvable", `could not complete the decorator-resolved merge of ${branch}`, {
-            recoverable: false,
-            bead_id: beadId,
-            step: 8,
-            details: { branch, cause: commitError instanceof Error ? commitError.message : "commit failed" },
-          }),
-        );
+        return unlanded(`could not complete the decorator-resolved merge of ${branch}: ${gitErrorText(commitError)}`, {}, `resolve by hand with \`git merge ${branch}\``);
       }
     }
+    if (keep.has(beadId)) continue;
     // Remove the worktree, then delete the now-merged branch.
-    const path = worktreePathFor(input.repoDir, beadId);
     try {
-      git(input.repoDir, ["worktree", "remove", "--force", path]);
+      git(input.repoDir, ["worktree", "remove", "--force", worktreePathFor(input.repoDir, beadId)]);
     } catch {
       /* already removed */
     }
@@ -107,5 +112,5 @@ export function runMerge(input: MergeInput): RuntimeResult<MergeResult> {
     removed.push(branch);
   }
 
-  return ok({ rebasedOrder: order, removedWorktrees: removed });
+  return ok({ rebasedOrder: order, removedWorktrees: removed, resolvedConflicts });
 }

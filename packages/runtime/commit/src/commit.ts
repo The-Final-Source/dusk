@@ -31,11 +31,14 @@ export function commitBead(input: CommitBeadInput): RuntimeResult<CommitResult> 
   const git = input.gitRunner ?? defaultGit;
   const message = renderCommitMessage({ subject: input.subject, body: input.body, trailers: input.trailers });
   try {
-    git(input.worktreePath, ["add", "-A"]);
+    // Dusk links `node_modules` into the worktree for the test run. A
+    // `node_modules/` ignore rule matches directories, not that symlink, so it is
+    // excluded explicitly — committing it would break every other checkout.
+    git(input.worktreePath, ["add", "-A", "--", ".", ":(exclude,glob)**/node_modules"]);
     // A converged bead always produces exactly one commit. When the working tree
     // carries no staged change (e.g. a control-flow run with no file writes), an
     // empty commit still records the bead's trailer set on its branch.
-    const dirty = git(input.worktreePath, ["status", "--porcelain"]).length > 0;
+    const dirty = git(input.worktreePath, ["diff", "--cached", "--name-only"]).length > 0;
     const commitArgs = dirty ? ["commit", "-q", "-F", "-"] : ["commit", "-q", "--allow-empty", "-F", "-"];
     git(input.worktreePath, commitArgs, message);
     const commit_sha = git(input.worktreePath, ["rev-parse", "HEAD"]);

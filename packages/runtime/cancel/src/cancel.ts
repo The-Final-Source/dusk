@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { duskError, type CancelResult, type DuskError } from "@dusk/core-schema";
@@ -43,6 +43,21 @@ export type RunCancelInput = {
 
 export type RunCancelOutput = { result: CancelResult; informational?: DuskError };
 
+/**
+ * The bead whose worktree holds this bead's draft. Beads that share files share one
+ * worktree, named after the first; a paused bead's resume record says which.
+ */
+function worktreeBeadOf(rootDir: string, beadId: string): string {
+  const path = join(rootDir, ".ia/runtime/beads", beadId, "freeze-state.json");
+  if (!existsSync(path)) return beadId;
+  try {
+    const record = JSON.parse(readFileSync(path, "utf8")) as { worktree_bead?: unknown };
+    return typeof record.worktree_bead === "string" ? record.worktree_bead : beadId;
+  } catch {
+    return beadId; // an unreadable record names no other worktree
+  }
+}
+
 export function runCancel(input: RunCancelInput): RunCancelOutput {
   const git = input.gitRunner ?? defaultGit;
   const step = (event: CleanupStep): void => input.onCleanupStep?.(event);
@@ -51,20 +66,24 @@ export function runCancel(input: RunCancelInput): RunCancelOutput {
 
   // Classify non-merged beads: commits → preserve as partial_commits; empty → reap.
   const partial_commits: CancelResult["cancelled"]["partial_commits"] = [];
-  const emptyBeads: string[] = [];
+  const memoryBeads: string[] = [];
+  const emptyWorktrees = new Set<string>();
   for (const beadId of input.targets.beadIds) {
     if (mergedIds.has(beadId)) continue;
-    const branch = `dusk/${beadId}`;
-    let ahead = 0;
+    const worktreeBead = worktreeBeadOf(input.rootDir, beadId);
+    const branch = `dusk/${worktreeBead}`;
+    let ahead: number;
     try {
-      ahead = Number(git(input.rootDir, ["rev-list", "--count", `main..${branch}`]));
+      ahead = Number(git(input.rootDir, ["rev-list", "--count", `HEAD..${branch}`])); // work lands on the checked-out branch, whatever its name
     } catch {
-      continue; // branch absent — nothing to reap
+      if (existsSync(join(input.rootDir, ".ia/runtime/beads", beadId))) memoryBeads.push(beadId);
+      continue; // no worktree of its own — only its memory to reap
     }
     if (ahead > 0) {
       partial_commits.push({ bead_id: beadId, branch, commit_sha: git(input.rootDir, ["rev-parse", branch]) });
     } else {
-      emptyBeads.push(beadId);
+      memoryBeads.push(beadId);
+      emptyWorktrees.add(worktreeBead);
     }
   }
 
@@ -82,13 +101,13 @@ export function runCancel(input: RunCancelInput): RunCancelOutput {
     cancelled_checkpoints.push(token);
   }
   const bead_memories_deleted: string[] = [];
-  for (const beadId of emptyBeads) {
+  for (const beadId of memoryBeads) {
     rmSync(join(input.rootDir, ".ia/runtime/beads", beadId), { recursive: true, force: true });
     step({ step: "bead_memory", target: beadId });
     bead_memories_deleted.push(beadId);
   }
   const cancelled_worktrees: string[] = [];
-  for (const beadId of emptyBeads) {
+  for (const beadId of emptyWorktrees) {
     removeWorktree(input.rootDir, beadId, { gitRunner: (cwd, args) => git(cwd, args) });
     step({ step: "worktree", target: `dusk/${beadId}` });
     cancelled_worktrees.push(`dusk/${beadId}`);
@@ -107,7 +126,7 @@ export function runCancel(input: RunCancelInput): RunCancelOutput {
   // A targeted, already-merged bead is informational ("nothing to cancel here").
   let informational: DuskError | undefined;
   if (input.targets.beadIds.length === 1 && mergedIds.has(input.targets.beadIds[0])) {
-    informational = duskError("cancellation_already_committed", `bead ${input.targets.beadIds[0]} is already merged to main`, {
+    informational = duskError("cancellation_already_committed", `bead ${input.targets.beadIds[0]} has already landed`, {
       recoverable: false,
       bead_id: input.targets.beadIds[0],
       recovery_hint: "the work has already landed; nothing to cancel",

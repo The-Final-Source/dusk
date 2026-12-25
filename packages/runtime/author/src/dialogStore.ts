@@ -78,7 +78,8 @@ export function serializeDialogState(state: DialogState): string {
   return `---\n${frontmatter}\n---\n\n## Intents drafted\n\n\`\`\`yaml\n${drafts}\`\`\`\n\n## Transcript\n${turns}`;
 }
 
-const TURN_RE = /\n## Turn \d+\n\n/;
+/** A turn starts at its heading AND role header, so a turn may quote a `## Turn N` heading. */
+const TURN_RE = /\n## Turn \d+\n\n(?=role: (?:author|user)\nstage: )/;
 
 /** Parse a state.md document. Round-trip with `serializeDialogState` is byte-identical. */
 export function parseDialogState(raw: string): RuntimeResult<DialogState> {
@@ -87,7 +88,9 @@ export function parseDialogState(raw: string): RuntimeResult<DialogState> {
     if (!fm) return err(duskError("internal_error", "dialog state.md is missing YAML frontmatter", { recoverable: false }));
     const meta = parseYaml(fm[1]) as Record<string, unknown>;
 
-    const draftsMatch = raw.match(/## Intents drafted\n\n```yaml\n([\s\S]*?)```\n/);
+    // The closing fence is the one at column 0: YAML indents multi-line strings, so
+    // a code fence inside a drafted text is never at the start of a line.
+    const draftsMatch = raw.match(/## Intents drafted\n\n```yaml\n([\s\S]*?\n)```\n/);
     const draftsRaw = draftsMatch ? (parseYaml(draftsMatch[1]) as unknown[]) ?? [] : [];
     const intents_drafted = (Array.isArray(draftsRaw) ? draftsRaw : []).map((d) => DraftIntentSchema.parse(d));
 

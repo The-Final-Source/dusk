@@ -135,7 +135,7 @@ describe("4.2 — dusk_author_continue advances one turn", () => {
     const ready = await duskAuthorContinue(deps, { dialog_id: id, response: "confirm" });
     expect(ready.success).toBe(true);
     if (!ready.success) return;
-    expect(ready.value).toEqual({ finalize_ready: true });
+    expect(ready.value).toMatchObject({ finalize_ready: true, stage: 5 });
     // The dialog is preserved until finalize.
     expect(repo.exists(`.ia/runtime/dialogs/${id}/state.md`)).toBe(true);
     repo.cleanup();
@@ -242,6 +242,8 @@ describe("7.2 / 7.3 — modify_triple opens a scoped dialog; finalize writes bac
   };
 
   function writeDeps(repo: TempRepo, runtime: AuthorRuntime): WriteSurfaceDeps {
+    // The paused run persists its report with the bead.
+    repo.write(`.ia/runtime/beads/${report.bead_id}/freeze-state.json`, JSON.stringify({ bead_id: report.bead_id, livelock_report: report }));
     return {
       rootDir: repo.dir,
       sessionId: "s-livelock",
@@ -253,7 +255,7 @@ describe("7.2 / 7.3 — modify_triple opens a scoped dialog; finalize writes bac
       config: DuskConfigSchema.parse({}),
       perEntryMax: 20,
       lifetimeMax: 40,
-      livelockReports: new Map([[report.bead_id, report]]),
+      gate: () => ({ blocked: false }),
       authorRuntime: runtime,
     };
   }
@@ -287,7 +289,7 @@ describe("7.2 / 7.3 — modify_triple opens a scoped dialog; finalize writes bac
     const ready = await duskAuthorContinue(deps, { dialog_id: id, response: "confirm" });
     expect(ready.success).toBe(true);
     if (!ready.success) return;
-    expect(ready.value).toEqual({ finalize_ready: true });
+    expect(ready.value).toMatchObject({ finalize_ready: true, stage: 5 });
 
     const finalized = await duskAuthorFinalize(deps, { dialog_id: id });
     expect(finalized.success).toBe(true);

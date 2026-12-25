@@ -84,6 +84,11 @@ export const SubAgentTraceSchema = z
     confirmation_of_trace_id: z.string().optional(),
     confirmation_pass_outcome: z.enum(["confirmed_reject", "flaky_verdict_dismissed"]).optional(),
 
+    // Test Runner fields (App. A.6) — Stage-2 execution facts, on `test-runner` traces only.
+    test_runner_command: z.string().optional(),
+    test_pass_count: z.number().int().min(0).optional(),
+    test_fail_count: z.number().int().min(0).optional(),
+
     // Skill usage (advisory-scope post-hoc audit, §9.7)
     skills_loaded: z.array(z.string()).optional(),
 

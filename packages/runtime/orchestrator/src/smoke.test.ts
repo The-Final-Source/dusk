@@ -23,7 +23,15 @@ import { level3Freeze } from "@dusk/runtime-recovery-ladder";
 
 import { readRuntimeEnv } from "./env.js";
 import { clearSnapshot } from "./snapshot.js";
-import { resumeFrozenBead, runImplement, type RunImplementDeps } from "./stateMachine.js";
+import { resumeFrozenBead, runImplement } from "./stateMachine.js";
+import type { TaskCall } from "./spawn.js";
+import type { RunImplementDeps } from "./types.js";
+
+/** An Engineer double that does what the real one does: edit files in the bead's checkout. */
+let drafts = 0;
+const draftIn = (call: TaskCall): void => {
+  if (call.subagentType === "dusk-engineer") writeFileSync(join(call.workspaceDir!, `draft-${++drafts}.ts`), `export const draft = ${drafts};\n`);
+};
 
 // §15.3 — Phase-3 phase-landing smoke test (four scenarios). The Primary path's
 // real-frontier-model leg is gated to the correctness suite; here the control
@@ -66,7 +74,7 @@ const deps = (sessionId: string, buildIndex: () => DerivedIndex, over: Partial<R
   rootDir: mg.repoDir,
   sessionId,
   env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
-  taskRunner: async () => ({ output: "ok", model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 }),
+  taskRunner: async (call) => (draftIn(call), { output: `Changed the draft.\nApproach: attempt-${drafts}`, model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 }),
   verifierFactory: accept,
   buildIndex,
   clock: fixedClock(1_000),
@@ -114,7 +122,7 @@ describe("Variant A — pause/resume", () => {
     expect(resumed.success).toBe(true);
     if (!resumed.success) return;
     // Checkpoint consumed (single-use): a second resume is expired.
-    const again = await runImplement({ resumeToken: token }, deps("smoke-resume", authored, { rebuildIndex: true }));
+    const again = await runImplement({ resumeToken: token }, deps("smoke-resume", authored));
     expect(again.success).toBe(false);
     if (again.success) return;
     expect(again.error.kind).toBe("implement_resume_token_expired");

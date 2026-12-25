@@ -23,6 +23,7 @@ const AUTHOR_SKILLS = [
   "discovery-grep-patterns",
   "best-practices-application",
   "test-pyramid-proposal",
+  "verify-channel",
 ] as const;
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -34,7 +35,7 @@ const substantiveLines = (content: string): number =>
     .split("\n")
     .filter((line) => line.trim().length > 0).length;
 
-describe("3.11 — eight Author skills with concrete guidance", () => {
+describe("3.11 — nine Author skills with concrete guidance", () => {
   test("every skill file is present in the bundled assets with ≥30 substantive lines", () => {
     for (const skill of AUTHOR_SKILLS) {
       const path = join(cliAssets, "skills", "dusk", "author", `${skill}.md`);
@@ -43,7 +44,7 @@ describe("3.11 — eight Author skills with concrete guidance", () => {
     }
   });
 
-  test("the Author spawn payload includes all eight skills; the trace enumerates them", async () => {
+  test("the Author spawn payload includes all nine skills; the trace enumerates them", async () => {
     const repo = createTempRepo({ git: false });
     cpSync(join(cliAssets, "agents"), join(repo.dir, ".claude/agents"), { recursive: true });
     cpSync(join(cliAssets, "skills", "dusk"), join(repo.dir, ".claude/skills/dusk"), { recursive: true });

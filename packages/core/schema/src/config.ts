@@ -29,6 +29,17 @@ export const DuskConfigSchema = z
       .object({ ignore: z.array(z.string().min(1)).default([]) })
       .partial()
       .optional(),
+    // The project's test tech surface (RFC §6.6, App. D.34). Commands are argv
+    // arrays, opaque to the core. `{files}` expands to the scoped test files.
+    test_runner: z
+      .object({
+        command: z.array(z.string().min(1)).min(1).optional(),
+        /** Mechanical project checks (e.g. a typecheck) that must exit 0 before a bead commits. */
+        checks: z.array(z.array(z.string().min(1)).min(1)).optional(),
+        timeout_ms: z.number().int().positive().optional(),
+      })
+      .partial()
+      .optional(),
     // Phase 5 addition (additive; defaults preserve current behavior).
     observability: z
       .object({

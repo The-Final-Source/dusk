@@ -1,3 +1,7 @@
+import { extname, resolve } from "node:path";
+
+import { SOURCE_EXT } from "@dusk/core-decoration";
+
 /**
  * The 18 mechanical rejection kinds (12 from RFC App. A.8 + 5 from D.28
  * universal-decoration-coverage + 1 from D.32 test-pyramid-routing) plus the
@@ -45,62 +49,100 @@ export type Rejection = {
 export type GateWarning = { kind: string; file: string; line: number; message: string };
 
 /**
- * The tools the gate's matcher routes to it. `MultiEdit` matches the
- * `Write|Edit|MultiEdit` matcher (it carries `edits[]` like Edit). `tool` is
- * INFORMATIONAL only — `runGate` keys off `file_path`/`content`/`edits`, never
- * the tool name.
+ * The file-writing tools the gate understands. `tool` is INFORMATIONAL only —
+ * `runGate` keys off `file_path`/`content`/`edits`, never the tool name.
  */
-export type ToolName = "Write" | "Edit" | "MultiEdit";
+export type ToolName = "Write" | "Edit" | "MultiEdit" | "NotebookEdit";
+
+export type HookEdit = { old_string: string; new_string: string; replace_all?: boolean };
 
 export type HookInput = {
   tool?: ToolName;
   args: {
     file_path: string;
     content?: string;
-    edits?: Array<{ old_string: string; new_string: string; replace_all?: boolean }>;
+    edits?: HookEdit[];
   };
   session_id?: string;
   transcript_path?: string;
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Read an optional string field; a present-but-non-string value is a malformed payload. */
+function stringField(source: Record<string, unknown>, field: string): string | undefined {
+  const value = source[field];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error(`malformed PreToolUse payload: "${field}" must be a string`);
+  return value;
+}
+
+function parseEdit(raw: unknown): HookEdit {
+  if (!isRecord(raw)) throw new Error("malformed PreToolUse payload: every edit must be an object");
+  const old_string = stringField(raw, "old_string");
+  const new_string = stringField(raw, "new_string");
+  if (old_string === undefined || new_string === undefined) {
+    throw new Error("malformed PreToolUse payload: an edit needs both old_string and new_string");
+  }
+  return { old_string, new_string, ...(raw.replace_all === true ? { replace_all: true } : {}) };
+}
+
+/** `edits[]` (MultiEdit) or the flat `old_string`/`new_string` pair (Edit) — one internal shape. */
+function parseEdits(source: Record<string, unknown>): HookEdit[] | undefined {
+  if (source.edits !== undefined) {
+    if (!Array.isArray(source.edits)) throw new Error('malformed PreToolUse payload: "edits" must be an array');
+    return source.edits.map(parseEdit);
+  }
+  return source.old_string !== undefined || source.new_string !== undefined ? [parseEdit(source)] : undefined;
+}
+
 /**
  * Normalize a raw PreToolUse payload into the internal `HookInput`. Claude Code
- * sends `{ hook_event_name, tool_name, tool_input: { file_path, content?, edits? } }`;
- * programmatic/test callers use the internal `{ tool, args }` shape. We accept
- * BOTH (the `??` order prefers the internal shape, so existing callers are
- * unchanged). If neither carries a `file_path`, the result has `file_path:
- * undefined`; `isGatedFile` then returns false and `runGate` approves — safe
- * because a real Write/Edit/MultiEdit ALWAYS carries `file_path`, so a missing
- * one is not a gated code write. Genuinely broken input (unparseable JSON, a
- * thrown error) fails SAFE to a block via the `cli.ts` catch — never a crash.
+ * sends `{ hook_event_name, cwd, tool_name, tool_input }`, where `tool_input` is
+ * tool-specific:
+ *  - Write        `{ file_path, content }`
+ *  - Edit         `{ file_path, old_string, new_string, replace_all? }` — FLAT, no `edits[]`
+ *  - MultiEdit    `{ file_path, edits: [{ old_string, new_string, replace_all? }] }`
+ *  - NotebookEdit `{ notebook_path, new_source, ... }`
+ * Programmatic callers use the internal `{ tool, args }` shape (preferred when
+ * both are present). A relative path is resolved against the payload's `cwd`.
  *
- * This adapter is why the live hook works at all: before it, `cli.ts` fed the
- * raw `{ tool_name, tool_input }` payload straight to `runGate`, which read
- * `input.args.file_path` on an `undefined` `args` → TypeError → fail-safe block
- * on EVERY real write (the gate fired into a crash).
+ * A payload carrying neither envelope, or a mistyped field, THROWS: the caller
+ * (`cli.ts`) turns that into a legible fail-safe block. Reading an unknown shape
+ * as "nothing to check" is precisely how the gate has failed open before. A
+ * well-formed envelope without a path is not a file write, so it is not gated.
  */
 export function normalizeHookInput(raw: unknown): HookInput {
-  const r = (raw ?? {}) as Record<string, unknown>;
-  const tool = (r.tool ?? r.tool_name) as ToolName | undefined;
-  const ti = (r.args ?? r.tool_input ?? {}) as HookInput["args"];
+  const envelope = isRecord(raw) ? raw : {};
+  const input = envelope.args ?? envelope.tool_input;
+  if (!isRecord(input)) {
+    throw new Error("unrecognized PreToolUse payload: expected an object carrying tool_input (Claude Code) or args");
+  }
+  const path = stringField(input, "file_path") ?? stringField(input, "notebook_path") ?? "";
+  const cwd = stringField(envelope, "cwd");
   return {
-    tool,
-    args: { file_path: ti.file_path, content: ti.content, edits: ti.edits },
-    session_id: r.session_id as string | undefined,
-    transcript_path: r.transcript_path as string | undefined,
+    tool: (envelope.tool ?? envelope.tool_name) as ToolName | undefined,
+    args: {
+      file_path: path !== "" && cwd !== undefined ? resolve(cwd, path) : path,
+      content: stringField(input, "content") ?? stringField(input, "new_source"),
+      edits: parseEdits(input),
+    },
+    session_id: stringField(envelope, "session_id"),
+    transcript_path: stringField(envelope, "transcript_path"),
   };
 }
 
 /**
- * The single definition of which files the gate enforces over — `.ts`/`.tsx`
- * (excluding generated `.d.ts` declarations) and `.intent` files. The SSoT so
- * the CLI gate (`runGate`) and the headless-engineer post-hoc gate (the
- * `implement` git-status scan) can never disagree on WHICH files to check.
+ * The single definition of which files the gate enforces over: every source file
+ * the decoration scanner reads (its `SOURCE_EXT`, minus generated `.d.ts`) and
+ * `.intent` files. The SSoT so the CLI gate (`runGate`) and the headless-engineer
+ * post-hoc gate (the `implement` git-status scan) can never disagree on WHICH
+ * files to check, nor either of them with what the index sees.
  */
 export function isGatedFile(filePath: string): boolean {
   if (!filePath) return false;
   if (filePath.endsWith(".intent")) return true;
-  return /\.(ts|tsx)$/.test(filePath) && !filePath.endsWith(".d.ts");
+  return SOURCE_EXT.has(extname(filePath)) && !filePath.endsWith(".d.ts");
 }
 
 export type HookOutput =

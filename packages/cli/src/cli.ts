@@ -1,24 +1,25 @@
 #!/usr/bin/env node
-import { initProject } from "./init.js";
+import { INIT_HELP, runInitCli } from "./initCli.js";
 import { validateIntents } from "./validate.js";
 import { inspectReport } from "./inspectReport.js";
 import { checkHook } from "./checkHook.js";
 import { listRoles, renderRoles } from "./roles.js";
 import { listSkills, renderSkills } from "./skills.js";
 import { runVerify } from "./verify.js";
+import { runDoctor } from "./doctor.js";
 import { cleanupWorktreesCommand, gcCheckpointsCommand, gcDialogsCommand } from "./doctorP3.js";
 import { BENCHMARK_HELP, runBenchmarkCli } from "./benchmark.js";
 import { runStaticAnalysis } from "./doctorStaticAnalysis.js";
+import { AUDIT_HELP, runAuditCli } from "./audit.js";
 import { runImplementCli } from "./implement.js";
 import { AUTHOR_HELP, runAuthorCli } from "./author.js";
 import { MCP_HELP, runMcpServer } from "./mcp.js";
 import { renderVersion, VERSION_HELP } from "./version.js";
-import type { ConflictChoice } from "./settingsMerge.js";
 
 const HELP = `dusk — Intent Architecture CLI
 
 Usage:
-  dusk init                   Scaffold .ia/* + .claude/{agents,skills} and install the PreToolUse gate
+  dusk init                   Scaffold .ia/* + .claude/*, install the PreToolUse gate, register the MCP server
   dusk validate               Validate all intents (reports file:line on failure)
   dusk verify <path|scope>    Run the Verifier procedure read-only; print per-triple verdicts
   dusk inspect <intent-path>  Hierarchical satisfaction, claim lists, test children, low-confidence supports
@@ -28,6 +29,8 @@ Usage:
   dusk author <request>       Open an intent-authoring dialog (mirror of dusk_author_*); --continue / --finalize
   dusk mcp                    Serve the dusk_* tools over stdio for an MCP host (Claude Code, etc.)
   dusk benchmark              Run the seeded-violations benchmark / fresh-Verifier audit / dogfood evaluation
+  dusk audit --poc <root>     Audit a greenfield POC built through Dusk; exits 1 when any hard gate fails
+  dusk doctor                 Check roles, intents, index, every source file, and the installed hook
   dusk doctor --check-hook    Verify the gate is installed (--repair to fix)
   dusk doctor --static-analysis [--strict-unknowns] [path]   Decoration-erosion (S ⊄ D) drift report
   dusk doctor --cleanup-worktrees | --gc-implement-checkpoints | --gc-dialogs   Reap stale runtime state
@@ -49,15 +52,9 @@ const HELP_TEXT: Record<string, string> = {
 };
 
 const DOCTOR_HELP =
-  "dusk doctor [--check-hook [--repair] | --static-analysis [--strict-unknowns] [path] | --cleanup-worktrees | --gc-implement-checkpoints | --gc-dialogs]\n  --check-hook                 verify the PreToolUse gate is installed (--repair to fix)\n  --static-analysis [path]     decoration-erosion drift report (S ⊄ D + conflicts-pair co-decoration\n                               + per-file decoration-density baseline); conservative by default —\n                               uninstrumented callees contribute the empty intent set\n  --strict-unknowns            additionally surface uninstrumented callees as the distinct\n                               undecorated_callee finding class\n  --cleanup-worktrees          reap orphaned dusk/<bead-id> worktrees (idempotent)\n  --gc-implement-checkpoints   reap pause/resume checkpoints older than 24h\n  --gc-dialogs                 reap dialog directories older than 24h\n  Example: dusk doctor --static-analysis packages/shared\n  Example: dusk doctor --static-analysis --strict-unknowns\n  Example: dusk doctor --cleanup-worktrees\n";
+  "dusk doctor [--check-hook [--repair] | --static-analysis [--strict-unknowns] [path] | --cleanup-worktrees | --gc-implement-checkpoints | --gc-dialogs]\n  (no flag)                    check the role files, the intents, the derived index, the gate over every\n                               source file, and the installed hook; exit 1 on any error\n  --check-hook                 verify the PreToolUse gate is installed (--repair to fix)\n  --static-analysis [path]     decoration-erosion drift report (S ⊄ D + conflicts-pair co-decoration\n                               + per-file decoration-density baseline); conservative by default —\n                               uninstrumented callees contribute the empty intent set\n  --strict-unknowns            additionally surface uninstrumented callees as the distinct\n                               undecorated_callee finding class\n  --cleanup-worktrees          reap orphaned dusk/<bead-id> worktrees (idempotent); worktrees with\n                               unlanded work are kept unless --force\n  --gc-implement-checkpoints   reap pause/resume checkpoints older than 24h\n  --gc-dialogs                 reap dialog directories older than 24h\n  Example: dusk doctor\n  Example: dusk doctor --static-analysis packages/shared\n  Example: dusk doctor --static-analysis --strict-unknowns\n  Example: dusk doctor --cleanup-worktrees\n";
 
 const wantsHelp = (args: string[]): boolean => args.includes("--help") || args.includes("-h");
-
-function promptConflict(existing: string): ConflictChoice {
-  process.stderr.write(`Conflict: an existing PreToolUse hook matches Write/Edit:\n  ${existing}\n`);
-  process.stderr.write("Dusk appended its gate after it (re-run interactively to choose replace/abort).\n");
-  return "append";
-}
 
 function flagValue(args: string[], flag: string): string | undefined {
   const i = args.indexOf(flag);
@@ -77,10 +74,10 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
   }
   switch (command) {
     case "init": {
-      if (wantsHelp(rest)) return process.stdout.write("dusk init — scaffold + install the PreToolUse gate\n"), 0;
-      const result = initProject(root, { conflictResolver: promptConflict });
-      process.stdout.write(`init: ${result.action} (${result.settingsPath})\n`);
-      return 0;
+      if (wantsHelp(rest)) return process.stdout.write(INIT_HELP), 0;
+      const result = await runInitCli(root, { onConflict: rest.includes("--on-conflict") ? (flagValue(rest, "--on-conflict") ?? "") : undefined });
+      (result.ok ? process.stdout : process.stderr).write(result.text);
+      return result.ok ? 0 : 1;
     }
     case "validate": {
       if (wantsHelp(rest)) return process.stdout.write("dusk validate — validate all intents under .ia/intents\n"), 0;
@@ -149,6 +146,15 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
       process.stdout.write(result.text);
       return result.ok ? 0 : 1;
     }
+    case "audit": {
+      if (wantsHelp(rest) || rest.length === 0) {
+        process.stdout.write(AUDIT_HELP);
+        return rest.length === 0 && !wantsHelp(rest) ? 1 : 0;
+      }
+      const result = runAuditCli(rest);
+      process.stdout.write(result.text);
+      return result.ok ? 0 : 1;
+    }
     case "doctor": {
       if (wantsHelp(rest)) return process.stdout.write(DOCTOR_HELP), 0;
       const clock = { now: () => Date.now() };
@@ -164,7 +170,7 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
         return result.exitCode;
       }
       if (rest.includes("--cleanup-worktrees")) {
-        const result = cleanupWorktreesCommand(root);
+        const result = cleanupWorktreesCommand(root, { force: rest.includes("--force") });
         process.stdout.write(result.text);
         return result.exitCode;
       }
@@ -178,8 +184,13 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
         process.stdout.write(result.text);
         return result.exitCode;
       }
-      process.stdout.write(DOCTOR_HELP);
-      return 0;
+      if (rest.length > 0) {
+        process.stderr.write(`unknown doctor option: ${rest.join(" ")}\n\n${DOCTOR_HELP}`);
+        return 1;
+      }
+      const result = runDoctor(root);
+      process.stdout.write(result.text);
+      return result.ok ? 0 : 1;
     }
     default:
       process.stderr.write(`unknown command: ${command}\n\n${HELP}`);

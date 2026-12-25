@@ -16,10 +16,12 @@ import {
   type DialogState,
   type DraftIntent,
   type DuskError,
+  type Intent,
   type IntentProposal,
   type RuntimeResult,
 } from "@dusk/core-schema";
 
+import { classifyUserResponse } from "./classify.js";
 import {
   newDialogId,
   readDialogState,
@@ -28,14 +30,23 @@ import {
   type Clock,
 } from "./dialogStore.js";
 import { discoverTensionCandidates, intentTreeCensus } from "./discovery.js";
-import { finalizeDialog, type FinalizeFs } from "./finalize.js";
+import { DEFAULT_SUFFIXES, applyDraftChanges } from "./drafts.js";
+import { existingIntentLookup } from "./existing.js";
+import { finalizeDialog, type FinalizeFs, type FinalizeOutcome } from "./finalize.js";
 import {
-  classifyUserResponse,
-  transition,
-  type QuestionSpec,
-  type TransitionOutcome,
-  type UserResponseKind,
-} from "./transition.js";
+  NO_TENSIONS_NOTE,
+  renderChanges,
+  renderDrafting,
+  renderFinalizeReady,
+  renderL2Question,
+  renderPractice,
+  renderQuestion,
+  renderTensions,
+  type RenderContext,
+} from "./messages.js";
+import { validatePayload } from "./payload.js";
+import { nextDraftingQuestion, transition, type QuestionSpec, type TransitionOutcome } from "./transition.js";
+import { validateDrafts } from "./validateDraft.js";
 
 /**
  * The Author runtime (RFC §5; design D1). Wraps the pure transition function
@@ -43,6 +54,10 @@ import {
  * (every transition persists BEFORE returning — P4-T13), and the three entry
  * modes (design D5/D6). Mechanical questions (4.5 bounces, draft confirmations,
  * scoped-edit and L2 framings) render deterministically with zero model calls.
+ *
+ * The runtime owns the truth about the dialog: every reply's `stage` is the
+ * persisted `current_stage`, every Stage-4 reply states the drafted set from
+ * state, and only a successful `finalize` reports files as written.
  */
 
 export type AuthorRuntimeDeps = {
@@ -60,8 +75,9 @@ export type AuthorRuntimeDeps = {
 export type StartArgs = { request: string; entry_mode?: AuthorEntryMode; dialog_init?: DialogInit };
 export type StartResult = { dialog_id: string; stage: AuthorStage; next_question: string };
 export type ContinueArgs = { dialog_id: string; response: string; payload?: Record<string, unknown> };
-export type ContinueResult = { stage: AuthorStage; next_question: string } | { finalize_ready: true };
-export type FinalizeResult = { intents_created: string[] };
+/** `finalize_ready` means validated and NOT written; `message` says so and names the finalize call. */
+export type ContinueResult = { stage: AuthorStage; next_question: string } | { finalize_ready: true; stage: 5; message: string };
+export type FinalizeResult = FinalizeOutcome;
 
 export type AuthorRuntime = {
   start: (args: StartArgs) => Promise<RuntimeResult<StartResult>>;
@@ -71,53 +87,14 @@ export type AuthorRuntime = {
 
 const iso = (clock: Clock): string => new Date(clock.now()).toISOString();
 
-const draftIds = (state: DialogState): string => state.intents_drafted.map((d) => d.id ?? "(scaffold)").join(", ");
-
-/** Mechanical question rendering — deterministic, zero-model. */
-export function renderQuestion(spec: QuestionSpec, state: DialogState): string {
-  switch (spec.type) {
-    case "draft_confirmation":
-      return `Confirm the drafted intent set [${draftIds(state)}]: reply "confirm" to run validation and proceed to finalize, or describe the revision you want.`;
-    case "reciprocal_edge":
-      return `The drafted intent "${spec.source}" declares an implies edge to "${spec.target}". Add the reciprocal edge on "${spec.target}" (kind: sibling)? Reply yes to add it, no to skip.`;
-    case "stage45_bounce": {
-      const hint = spec.violation.skill_hint ? ` See skill dusk/author/${spec.violation.skill_hint}.` : "";
-      return `Draft validation failed [${spec.violation.code}] at ${spec.violation.draft_id} → ${spec.violation.path}: ${spec.violation.message}.${hint} Revise the draft and confirm again.`;
-    }
-    case "pyramid_pick_retry":
-      return `I couldn't read a test-pyramid pick from that. Which layers should I draft — ${spec.suffixes.join(", ")} — or "none" for no test children? (Structured callers reply with payload.layers.)`;
-    case "scoped_triple_edit": {
-      const draft = state.intents_drafted.find((d) => d.in_place_edit);
-      const t = draft?.triples?.[0];
-      const target = draft?.in_place_edit?.target_intent_path ?? "(unknown)";
-      return `Scoped triple edit for ${target}: the failing triple "${draft?.in_place_edit?.triple_id}" is { subject: "${t?.subject}", predicate: "${t?.predicate}", object: "${t?.object}", polarity: ${t?.polarity} }. Provide the edited triple (payload.edited_triple) or describe the revision you want.`;
-    }
-    default:
-      return "";
-  }
-}
-
-function renderL2Question(proposal: IntentProposal): string {
-  const revisions = proposal.proposed_revisions.map((r) => `- ${r.intent}: ${r.suggestion}`).join("\n");
-  const diagnoses = proposal.diagnoses.map((d) => `- [iter ${d.iter}] ${d.observation}`).join("\n");
-  return [
-    `Recovery proposal for bead ${proposal.bead_id} — the following intents could not be satisfied: ${proposal.unsatisfiable_intents.join(", ")}.`,
-    "",
-    "Aggregated diagnoses:",
-    diagnoses.length > 0 ? diagnoses : "(none)",
-    "",
-    "Proposed revisions:",
-    revisions.length > 0 ? revisions : "(none)",
-    "",
-    'Accept this proposal as the drafting scaffold ("accept"), reject it for a greenfield draft ("reject"), or describe which parts to keep (selective accept).',
-  ].join("\n");
-}
-
 /** Specs whose question text comes from the generator (the LLM half of the flow). */
 const GENERATED_SPECS = new Set<QuestionSpec["type"]>(["framing", "framing_regenerated", "tension_resolution", "practice_proposal", "draft_with_pyramid", "draft_revision"]);
 
 export function createAuthorRuntime(deps: AuthorRuntimeDeps): AuthorRuntime {
   const intentsDir = deps.intentsDir ?? ".ia/intents";
+  const suffixes = deps.pyramidSuffixes ?? DEFAULT_SUFFIXES;
+  const existing = existingIntentLookup(deps.rootDir, intentsDir);
+  const renderCtx: RenderContext = { suffixes, existing };
 
   const appendAuthorTurn = (state: DialogState, content: string, stage: AuthorStage): DialogState => ({
     ...state,
@@ -130,47 +107,67 @@ export function createAuthorRuntime(deps: AuthorRuntimeDeps): AuthorRuntime {
     return touched;
   };
 
-  /** Merge a generated draft into the drafted set (by id; the scaffold absorbs the first draft). */
-  const mergeDraft = (state: DialogState, patch: DraftIntent): DialogState => {
-    const drafts = [...state.intents_drafted];
-    const byId = patch.id !== undefined ? drafts.findIndex((d) => d.id === patch.id) : -1;
-    if (byId !== -1) {
-      drafts[byId] = { ...drafts[byId], ...patch };
-    } else {
-      const scaffoldIdx = drafts.findIndex((d) => d.id === undefined && d.triples === undefined && d.in_place_edit === undefined);
-      if (scaffoldIdx !== -1) drafts[scaffoldIdx] = { ...drafts[scaffoldIdx], ...patch };
-      else drafts.push(patch);
-    }
-    return { ...state, intents_drafted: drafts };
+  /** Apply a generation's tensions and draft changes; `notes` reports what the runtime did on its own account. */
+  const applyGeneration = (state: DialogState, gen: AuthorGeneration): { state: DialogState; notes: string[] } => {
+    const [scaffold = {}, ...rest] = state.intents_drafted;
+    const before = gen.tensions === undefined ? state.intents_drafted : [{ ...scaffold, tensions_surfaced: gen.tensions }, ...rest];
+    const change = applyDraftChanges(before, gen, { suffixes, existing });
+    return { state: { ...state, intents_drafted: change.drafts }, notes: change.notes };
   };
+
+  const readIntents = (ids: Iterable<string>): Intent[] =>
+    [...ids].flatMap((id) => {
+      const found = existing(id);
+      return found?.status === "ok" ? [found.intent] : [];
+    });
 
   /**
-   * Remove drafts by id and cascade to their pyramid children (`<id>/<layer>`).
-   * An explicit, recorded set-mutation — a Stage-4 revision that DROPS a draft.
+   * What Stage 4 needs to know about the committed tree: every path (edge
+   * targets must be real) and the full content of the intents this turn may
+   * edit — tension targets, drafted ids, and paths the user just named.
    */
-  const removeDrafts = (state: DialogState, removedIds: string[]): DialogState => {
-    if (removedIds.length === 0) return state;
-    const removed = new Set(removedIds);
-    const drafts = state.intents_drafted.filter(
-      (d) => d.id === undefined || (!removed.has(d.id) && !removedIds.some((rid) => d.id!.startsWith(`${rid}/`))),
-    );
-    return { ...state, intents_drafted: drafts };
+  const treeContext = (state: DialogState, userText: string): Record<string, unknown> => {
+    const census = intentTreeCensus(deps.rootDir, intentsDir);
+    const tensionTargets = state.intents_drafted.flatMap((d) => (d.tensions_surfaced ?? []).map((t) => t.target));
+    const relevant = new Set([...tensionTargets, ...state.intents_drafted.flatMap((d) => d.id ?? []), ...census.intent_paths.filter((p) => userText.includes(p))]);
+    return { intent_census: census, existing_intents: readIntents(relevant) };
   };
 
-  const applyGeneration = (state: DialogState, gen: AuthorGeneration): DialogState => {
-    let next = state;
-    if (gen.tensions !== undefined) {
-      const drafts = [...next.intents_drafted];
-      if (drafts.length === 0) drafts.push({});
-      drafts[0] = { ...drafts[0], tensions_surfaced: gen.tensions };
-      next = { ...next, intents_drafted: drafts };
+  const generationContext = (state: DialogState, question: QuestionSpec, response: ContinueArgs): Record<string, unknown> => {
+    const resolutions = state.intents_drafted.flatMap((d) => d.tension_resolutions ?? []);
+    switch (question.type) {
+      case "tension_resolution": {
+        // Agent-driven grep over the tree precedes classification (RFC §8.10). The
+        // general intent-tree census (App. D.25) lets the Author surface tensions
+        // in both directions — against intents that exist AND `prerequisite`
+        // tensions against an absent intent the request depends on. The model has
+        // no file access, so the candidates' full content travels with them.
+        const candidates = discoverTensionCandidates(deps.rootDir, intentsDir, state.request);
+        return { candidates, existing_intents: readIntents(candidates.map((c) => c.path)), intent_census: intentTreeCensus(deps.rootDir, intentsDir) };
+      }
+      case "practice_proposal":
+        return { tension_resolutions: resolutions };
+      case "draft_with_pyramid":
+        return {
+          greenfield: question.greenfield,
+          practice_scaffold: state.intents_drafted.find((d) => d.practice_scaffold !== undefined)?.practice_scaffold ?? null,
+          tension_resolutions: resolutions,
+          ...treeContext(state, response.response),
+        };
+      case "draft_revision": {
+        const scoped = state.intents_drafted.flatMap((d) => d.in_place_edit ?? []);
+        return {
+          revision: response.response,
+          ...(response.payload?.edited_triple !== undefined ? { edited_triple: response.payload.edited_triple } : {}),
+          current_violations: validateDrafts(state.intents_drafted, existing).map((v) => `${v.draft_id} → ${v.path}: ${v.message}`),
+          ...(scoped.length > 0 ? { in_place_edits: scoped, in_place_rule: "edit only the named triple: return its draft id with triples holding that one triple, same triple id" } : {}),
+          tension_resolutions: resolutions,
+          ...treeContext(state, response.response),
+        };
+      }
+      default:
+        return {};
     }
-    if (gen.draftPatch) next = mergeDraft(next, gen.draftPatch);
-    for (const draft of gen.drafts ?? []) next = mergeDraft(next, draft);
-    // Removals apply AFTER additive merges so a turn that both adds and drops is
-    // unambiguous (the drop wins for any id in both sets).
-    if (gen.removedDraftIds && gen.removedDraftIds.length > 0) next = removeDrafts(next, gen.removedDraftIds);
-    return next;
   };
 
   const generate = async (stage: AuthorStage, state: DialogState, context?: Record<string, unknown>): Promise<RuntimeResult<AuthorGeneration>> => {
@@ -179,70 +176,52 @@ export function createAuthorRuntime(deps: AuthorRuntimeDeps): AuthorRuntime {
     return ok(gen);
   };
 
+  type Reply = { state: DialogState; next_question: string };
+
+  /** The Stage-4 generation: apply its changes, then state the result and the next open decision from state. */
+  const completeDrafting = (before: DialogState, gen: AuthorGeneration, isRevision: boolean): Reply => {
+    const { state, notes } = applyGeneration(before, gen);
+    const next_question = renderDrafting(
+      {
+        prose: gen.question,
+        ...(isRevision ? { changes: renderChanges(before.intents_drafted, state.intents_drafted) } : {}),
+        notes,
+        state,
+        question: nextDraftingQuestion(state, suffixes, existing),
+      },
+      renderCtx,
+    );
+    return { state, next_question };
+  };
+
   /**
-   * Run the generator for an `ask` outcome that needs generated content, apply
-   * its drafts/tensions, append the author turn, persist, and shape the reply.
-   * Mechanical questions skip the generator entirely.
+   * Produce the reply for an `ask` outcome: run the generator when the question
+   * needs generated content, otherwise render it. The author turn is appended
+   * and the reply's stage is whatever `current_stage` the state ended at.
    */
-  const completeAsk = async (
-    state: DialogState,
-    outcome: Extract<TransitionOutcome, { kind: "ask" }>,
-    context?: Record<string, unknown>,
-  ): Promise<RuntimeResult<{ state: DialogState; stage: AuthorStage; next_question: string }>> => {
-    let next = state;
-    let question: string;
+  const completeAsk = async (state: DialogState, outcome: Extract<TransitionOutcome, { kind: "ask" }>, args: ContinueArgs): Promise<RuntimeResult<Reply>> => {
+    const { question, notes = [] } = outcome;
+    const finish = (reply: Reply): RuntimeResult<Reply> =>
+      ok({ ...reply, state: appendAuthorTurn(reply.state, reply.next_question, reply.state.current_stage) });
 
-    if (GENERATED_SPECS.has(outcome.question.type)) {
-      // ---- Stage 2: agent-driven grep over .ia/intents precedes classification (RFC §8.10). ----
-      let genContext = context;
-      if (outcome.question.type === "tension_resolution") {
-        const candidates = discoverTensionCandidates(deps.rootDir, intentsDir, next.request);
-        // General intent-tree census (App. D.25): lets the Author surface tensions
-        // in both directions — against intents that exist AND `prerequisite`
-        // tensions against an intent the request depends on that is absent. No
-        // bootstrap state enters the flow; a prerequisite tension is a normal
-        // surfaced finding the existing transition handles.
-        const intent_census = intentTreeCensus(deps.rootDir, intentsDir);
-        genContext = { ...genContext, candidates, intent_census };
-      }
-      if (outcome.question.type === "practice_proposal") {
-        const scaffold = next.intents_drafted[0];
-        genContext = { ...genContext, tension_resolutions: scaffold?.tension_resolutions ?? [] };
-      }
-      if (outcome.question.type === "draft_with_pyramid") {
-        genContext = { ...genContext, greenfield: outcome.question.greenfield, practice_scaffold: next.intents_drafted[0]?.practice_scaffold ?? null };
-      }
-      const gen = await generate(outcome.stage, next, genContext);
-      if (!gen.success) return gen;
-      next = applyGeneration(next, gen.value);
+    if (!GENERATED_SPECS.has(question.type)) return finish({ state, next_question: renderDrafting({ notes, state, question }, renderCtx) });
 
-      // Stage-2 with zero surfaced tensions: advance straight to Stage 3 (RFC §5 — zero-to-N tensions).
-      if (outcome.question.type === "tension_resolution" && (gen.value.tensions ?? []).length === 0) {
-        next = { ...next, current_stage: 3 };
-        const practice = await generate(3, next, { tension_resolutions: [] });
-        if (!practice.success) return practice;
-        next = applyGeneration(next, practice.value);
-        const content = practice.value.practiceProposal ? `${practice.value.practiceProposal}\n\n${practice.value.question}` : practice.value.question;
-        next = appendAuthorTurn(next, content, 3);
-        // Return the full Stage-3 content (proposal + question) — not the bare
-        // question — so the client sees the proposal it must choose against. The
-        // proposal is already generated, parsed, and persisted; dropping it here
-        // left the A/B/C prompt with nothing to refer to.
-        return ok({ state: next, stage: 3, next_question: content });
-      }
+    const gen = await generate(outcome.stage, state, generationContext(state, question, args));
+    if (!gen.success) return gen;
+    if (outcome.stage === 4) return finish(completeDrafting(state, gen.value, question.type === "draft_revision"));
 
-      const content =
-        outcome.stage === 3 && gen.value.practiceProposal ? `${gen.value.practiceProposal}\n\n${gen.value.question}` : gen.value.question;
-      next = appendAuthorTurn(next, content, outcome.stage);
-      // Surface the full stored content to the client (the Stage-3 proposal +
-      // question), not the bare question — same value that was just persisted.
-      question = content;
-    } else {
-      question = renderQuestion(outcome.question, next);
-      next = appendAuthorTurn(next, question, outcome.stage);
+    const { state: next } = applyGeneration(state, gen.value);
+    if (question.type === "tension_resolution") {
+      const tensions = gen.value.tensions ?? [];
+      if (tensions.length > 0) return finish({ state: next, next_question: `${gen.value.question}\n\n${renderTensions(tensions)}` });
+      // Zero surfaced tensions: advance straight to Stage 3 (RFC §5 — zero-to-N tensions), visibly.
+      const atPractice: DialogState = { ...next, current_stage: 3 };
+      const practice = await generate(3, atPractice, { tension_resolutions: [] });
+      if (!practice.success) return practice;
+      return finish({ state: applyGeneration(atPractice, practice.value).state, next_question: `${NO_TENSIONS_NOTE}\n\n${renderPractice(practice.value)}` });
     }
-
-    return ok({ state: next, stage: outcome.stage, next_question: question });
+    // Stage 3 surfaces the full stored content (proposal + question), not the bare question.
+    return finish({ state: next, next_question: outcome.stage === 3 ? renderPractice(gen.value) : gen.value.question });
   };
 
   const start: AuthorRuntime["start"] = async (args) => {
@@ -312,41 +291,10 @@ export function createAuthorRuntime(deps: AuthorRuntimeDeps): AuthorRuntime {
     let state = baseState(dialogId, 1, []);
     const gen = await generate(1, state);
     if (!gen.success) return gen;
-    state = applyGeneration(state, gen.value);
+    state = applyGeneration(state, gen.value).state;
     state = appendAuthorTurn(state, gen.value.question, 1);
     persist(state);
     return ok({ dialog_id: dialogId, stage: 1 as AuthorStage, next_question: gen.value.question });
-  };
-
-  /** Typed payload validation: a malformed structured response is `author_stage_invalid_response`
-   *  and the dialog is preserved at its current stage (the user retries). */
-  const validatePayload = (state: DialogState, payload?: Record<string, unknown>): DuskError | null => {
-    if (!payload) return null;
-    const invalid = (reason: string): DuskError =>
-      duskError("author_stage_invalid_response", `response payload does not match stage ${state.current_stage}'s expectations: ${reason}`, {
-        recoverable: true,
-        details: { current_stage: state.current_stage },
-        recovery_hint: "the dialog is preserved at the same stage — retry with a well-formed payload",
-      });
-    const KINDS = [
-      "confirm_framing", "reject_framing", "resolve_tensions", "accept_practice_proposal", "selective_accept",
-      "reject_practice_proposal", "pick_pyramid_layers", "confirm_reciprocal", "decline_reciprocal", "revise_draft", "confirm_draft", "noop",
-    ];
-    if (payload.kind !== undefined && (typeof payload.kind !== "string" || !KINDS.includes(payload.kind))) {
-      return invalid(`unknown response kind "${String(payload.kind)}"`);
-    }
-    if (payload.layers !== undefined && !(Array.isArray(payload.layers) && payload.layers.every((l) => typeof l === "string"))) {
-      return invalid("payload.layers must be an array of pyramid-layer names");
-    }
-    if (payload.resolutions !== undefined && !(Array.isArray(payload.resolutions) && payload.resolutions.every((r) => typeof r === "object" && r !== null))) {
-      return invalid("payload.resolutions must be an array of { target, resolution } objects");
-    }
-    if (payload.edited_triple !== undefined) {
-      const t = payload.edited_triple as Record<string, unknown>;
-      const slotsOk = t !== null && typeof t === "object" && ["subject", "predicate", "object"].every((slot) => typeof t[slot] === "string" && (t[slot] as string).length > 0);
-      if (!slotsOk) return invalid("payload.edited_triple must carry non-empty subject/predicate/object slots");
-    }
-    return null;
   };
 
   const continueDialog: AuthorRuntime["continue"] = (args) =>
@@ -355,27 +303,26 @@ export function createAuthorRuntime(deps: AuthorRuntimeDeps): AuthorRuntime {
       if (!read.success) return read;
       const state = read.value;
 
-      const payloadError = validatePayload(state, args.payload);
+      const payloadError = validatePayload(state, args.payload, suffixes);
       if (payloadError) return err(payloadError);
 
-      const kind: UserResponseKind = classifyUserResponse(state, args.response, args.payload, deps.pyramidSuffixes);
+      const kind = classifyUserResponse(state, args.response, args.payload, suffixes, existing);
       const { nextState, outcome } = transition(
         state,
         { kind, text: args.response, ...(args.payload ? { payload: args.payload } : {}), at: iso(deps.clock) },
-        { pyramidSuffixes: deps.pyramidSuffixes },
+        { pyramidSuffixes: suffixes, existing },
       );
 
       if (outcome.kind === "finalize_ready") {
-        persist(nextState);
-        return ok({ finalize_ready: true });
+        const message = renderFinalizeReady(nextState, renderCtx);
+        persist(appendAuthorTurn(nextState, message, 5));
+        return ok({ finalize_ready: true, stage: 5, message });
       }
 
-      // Reciprocal confirmation materializes the reciprocal draft via the generator.
-      const context = kind === "confirm_reciprocal" && outcome.question.type === "draft_confirmation" ? { reciprocal_confirmed: true } : kind === "revise_draft" ? { revision: args.response } : undefined;
-      const completed = await completeAsk(nextState, outcome, context);
+      const completed = await completeAsk(nextState, outcome, args);
       if (!completed.success) return completed;
-      persist(completed.value.state);
-      return ok({ stage: completed.value.stage, next_question: completed.value.next_question });
+      const persisted = persist(completed.value.state);
+      return ok({ stage: persisted.current_stage, next_question: completed.value.next_question });
     });
 
   const finalize: AuthorRuntime["finalize"] = (args) =>
@@ -396,6 +343,7 @@ export function createAuthorRuntime(deps: AuthorRuntimeDeps): AuthorRuntime {
         rootDir: deps.rootDir,
         intentsDir,
         state,
+        finalizedAt: iso(deps.clock),
         ...(deps.finalizeFs ? { fs: deps.finalizeFs } : {}),
       });
     });

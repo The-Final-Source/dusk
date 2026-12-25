@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
 import { BEAD_ID_RE } from "@dusk/core-schema";
 
@@ -40,11 +42,50 @@ function duskBranches(repoDir: string): string[] {
   return out.length === 0 ? [] : out.split("\n").map((l) => l.trim()).filter(isDuskBranch);
 }
 
-/** Reap orphaned `dusk/<bead-id>` worktrees + branches. Returns reaped branch names. */
-export function cleanupOrphanWorktrees(repoDir: string): string[] {
+export type CleanupResult = { reaped: string[]; kept: Array<{ branch: string; reason: string }> };
+
+/** Why a bead's worktree/branch still holds something the operator may want, or null when it is safe to delete. */
+function reasonToKeep(repoDir: string, branch: string, paused: Set<string>): string | null {
+  const beadId = branch.slice("dusk/".length);
+  if (paused.has(beadId)) return `a paused bead resumes in it (\`dusk implement --resume\`)`;
+  const ahead = Number(git(repoDir, ["rev-list", "--count", `HEAD..${branch}`]));
+  return ahead > 0 ? `${ahead} commit(s) not merged into the current branch` : null;
+}
+
+/** Worktree beads that a freeze-state.json resume record points at. */
+function pausedWorktreeBeads(repoDir: string): Set<string> {
+  const beads = join(repoDir, ".ia/runtime/beads");
+  const out = new Set<string>();
+  if (!existsSync(beads)) return out;
+  for (const beadId of readdirSync(beads)) {
+    const record = join(beads, beadId, "freeze-state.json");
+    if (!existsSync(record)) continue;
+    out.add(beadId);
+    try {
+      const { worktree_bead } = JSON.parse(readFileSync(record, "utf8")) as { worktree_bead?: string };
+      if (worktree_bead) out.add(worktree_bead);
+    } catch {
+      /* an unreadable record still protects its own bead */
+    }
+  }
+  return out;
+}
+
+/**
+ * Reap orphaned `dusk/<bead-id>` worktrees + branches. Resumable beads and
+ * unmerged commits are kept (and reported) unless `force` is given.
+ */
+export function cleanupOrphanWorktrees(repoDir: string, options: { force?: boolean } = {}): CleanupResult {
   const reaped = new Set<string>();
+  const kept: CleanupResult["kept"] = [];
+  const paused = pausedWorktreeBeads(repoDir);
+  const keep = (branch: string): boolean => {
+    const reason = options.force ? null : reasonToKeep(repoDir, branch, paused);
+    if (reason) kept.push({ branch, reason });
+    return reason !== null;
+  };
   for (const block of parseWorktrees(repoDir)) {
-    if (block.branch && isDuskBranch(block.branch)) {
+    if (block.branch && isDuskBranch(block.branch) && !keep(block.branch)) {
       const beadId = block.branch.slice("dusk/".length);
       removeWorktree(repoDir, beadId);
       reaped.add(block.branch);
@@ -52,7 +93,7 @@ export function cleanupOrphanWorktrees(repoDir: string): string[] {
   }
   // Dangling dusk/bd_* branches whose worktree was already gone.
   for (const branch of duskBranches(repoDir)) {
-    if (reaped.has(branch)) continue;
+    if (reaped.has(branch) || kept.some((k) => k.branch === branch) || keep(branch)) continue;
     try {
       git(repoDir, ["branch", "-D", branch]);
       reaped.add(branch);
@@ -60,5 +101,5 @@ export function cleanupOrphanWorktrees(repoDir: string): string[] {
       /* already deleted */
     }
   }
-  return [...reaped];
+  return { reaped: [...reaped], kept };
 }

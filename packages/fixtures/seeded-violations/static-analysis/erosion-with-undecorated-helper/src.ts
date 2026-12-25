@@ -14,5 +14,6 @@ function plainHelper(): string {
 
 // @intent demo/beta [do-beta]
 function betaHelper(prefix: string): string {
+  // @intent demo/beta [do-beta]
   return prefix + "beta";
 }
