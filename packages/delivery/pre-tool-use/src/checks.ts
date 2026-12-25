@@ -25,6 +25,12 @@ function tripleIdsOf(intent: Intent): string[] {
   return (intent.triples ?? []).map((t) => t.id);
 }
 
+/** An intent that exists but is invalid must not be reported as if it were missing. */
+function unresolvedMessage(intentPath: string, ctx: ProjectContext): string {
+  const invalid = ctx.invalidIntents?.get(intentPath);
+  return `unresolved intent path "${intentPath}"${invalid ? ` (its intent.yaml exists but is invalid: ${invalid} — run dusk validate)` : ""}`;
+}
+
 function stripStringsAndComments(line: string): string {
   return line
     .replace(/\/\/.*$/, "")
@@ -164,7 +170,7 @@ export function runChecks(content: string, file: string, ctx: ProjectContext): {
   for (const record of records) {
     // Check 2 — resolvable intent path.
     if (!ctx.graph.has(record.intent_path)) {
-      rejections.push({ kind: "unresolved_intent_path", file, line: record.line, message: `unresolved intent path "${record.intent_path}"`, details: { reference: record.intent_path } });
+      rejections.push({ kind: "unresolved_intent_path", file, line: record.line, message: unresolvedMessage(record.intent_path, ctx), details: { reference: record.intent_path } });
       continue;
     }
     const intent = ctx.graph.get(record.intent_path)!;
@@ -246,7 +252,7 @@ function runDotIntentChecks(content: string, file: string, ctx: ProjectContext):
   }
   for (const record of records) {
     if (!ctx.graph.has(record.intent_path)) {
-      rejections.push({ kind: "unresolved_intent_path", file, line: record.line, message: `unresolved intent path "${record.intent_path}"`, details: { reference: record.intent_path } });
+      rejections.push({ kind: "unresolved_intent_path", file, line: record.line, message: unresolvedMessage(record.intent_path, ctx), details: { reference: record.intent_path } });
     }
   }
   return { rejections, warnings };
@@ -285,7 +291,7 @@ function runFileSidecarChecks(content: string, file: string, ctx: ProjectContext
 
   for (const claim of body.claims) {
     if (!ctx.graph.has(claim.intent_path)) {
-      rejections.push({ kind: "unresolved_intent_path", file, line: 1, message: `unresolved intent path "${claim.intent_path}"`, details: { reference: claim.intent_path } });
+      rejections.push({ kind: "unresolved_intent_path", file, line: 1, message: unresolvedMessage(claim.intent_path, ctx), details: { reference: claim.intent_path } });
       continue;
     }
     const intent = ctx.graph.get(claim.intent_path)!;

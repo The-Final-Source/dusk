@@ -10,7 +10,14 @@ export type ProjectContext = {
   config: DuskConfig;
   graph: IntentGraph;
   supersededBy: Map<string, string>;
+  /** Intents that exist on disk but fail to load, by path → first error (for legible rejections). */
+  invalidIntents?: Map<string, string>;
 };
+
+function describeLoadError(error: unknown): string {
+  const message = (error as { message?: unknown } | undefined)?.message;
+  return typeof message === "string" ? message : "it failed to load";
+}
 
 function isDirectory(path: string): boolean {
   try {
@@ -39,8 +46,10 @@ export function loadProject(fromPath: string): ProjectContext | null {
   if (existsSync(configPath)) {
     try {
       config = DuskConfigSchema.parse(parseYaml(readFileSync(configPath, "utf8")) ?? {});
-    } catch {
-      // fall back to defaults on a malformed config
+    } catch (error) {
+      // Gating against silent defaults would check the wrong intents dir/suffixes
+      // and report nonsense. Fail loud; `cli.ts` renders this as a fail-safe block.
+      throw new Error(`dusk.config.yml is invalid (fix it, then retry): ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -52,5 +61,6 @@ export function loadProject(fromPath: string): ProjectContext | null {
       if (edge.kind === "supersedes") supersededBy.set(edge.target, id);
     }
   }
-  return { root, config, graph, supersededBy };
+  const invalidIntents = new Map(tree.failures.map((failure) => [failure.id, describeLoadError(failure.errors[0])]));
+  return { root, config, graph, supersededBy, invalidIntents };
 }
