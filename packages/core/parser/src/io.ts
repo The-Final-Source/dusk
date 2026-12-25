@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import type { AntecedentTriple, Intent, Triple } from "@dusk/core-schema";
+import { AntecedentTripleSchema, IntentSchema, TripleSchema, type Intent } from "@dusk/core-schema";
 
 import { loadIntent, type IntentLoadResult } from "./loadIntent.js";
 
@@ -25,36 +25,30 @@ export function readIntentFile(filePath: string, expectedId?: string): IntentLoa
 
 const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-function serializeTriple(triple: Triple): Record<string, unknown> {
-  const out: Record<string, unknown> = { id: triple.id, subject: triple.subject, predicate: triple.predicate, object: triple.object };
-  if (triple.polarity !== "positive") out.polarity = triple.polarity;
-  if (triple.quantifier !== undefined) out.quantifier = triple.quantifier;
-  if (triple.scope !== undefined) out.scope = triple.scope;
-  return out;
-}
-
-function serializeAntecedent(antecedent: AntecedentTriple): Record<string, unknown> {
-  const out: Record<string, unknown> = { id: antecedent.id, subject: antecedent.subject, predicate: antecedent.predicate, object: antecedent.object };
-  if (antecedent.polarity !== "positive") out.polarity = antecedent.polarity;
-  return out;
-}
-
-/** Canonical, deterministic YAML form: fixed field order, triples sorted by id. */
-export function serializeIntent(intent: Intent): string {
-  const out: Record<string, unknown> = {
-    schema_version: intent.schema_version,
-    id: intent.id,
-    description: intent.description,
-    obligation: intent.obligation,
-    compose: intent.compose,
-  };
-  if (intent.compose === "implies") {
-    out.antecedent = [...(intent.antecedent ?? [])].sort(byId).map(serializeAntecedent);
-    out.consequent = [...(intent.consequent ?? [])].sort(byId).map(serializeTriple);
-  } else {
-    out.triples = [...(intent.triples ?? [])].sort(byId).map(serializeTriple);
+/**
+ * Emit every field the SCHEMA declares, in schema order, so a field added there
+ * can never be forgotten here (`verify` once was: a structural triple reloaded as
+ * semantic). Omitted: absent fields, and `polarity: positive`, the default.
+ */
+function serializeFields(shape: Record<string, unknown>, value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(shape)) {
+    if (value[key] === undefined || (key === "polarity" && value[key] === "positive")) continue;
+    out[key] = value[key];
   }
-  if (intent.relates_to.length > 0) out.relates_to = intent.relates_to;
+  return out;
+}
+
+const TRIPLE_GROUPS = { triples: TripleSchema.shape, antecedent: AntecedentTripleSchema.shape, consequent: TripleSchema.shape };
+
+/** Canonical, deterministic YAML form: schema field order, triples sorted by id. */
+export function serializeIntent(intent: Intent): string {
+  const out = serializeFields(IntentSchema.innerType().shape, intent);
+  for (const [group, shape] of Object.entries(TRIPLE_GROUPS)) {
+    const triples = intent[group as keyof typeof TRIPLE_GROUPS];
+    if (triples) out[group] = [...triples].sort(byId).map((t) => serializeFields(shape, t));
+  }
+  if (intent.relates_to.length === 0) delete out.relates_to;
   return stringifyYaml(out);
 }
 

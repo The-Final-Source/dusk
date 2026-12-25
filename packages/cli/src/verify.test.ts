@@ -79,4 +79,25 @@ describe("7.1 — dusk verify on the worked example (real model)", () => {
     const after = execFileSync("git", ["status", "--porcelain"], { cwd: repo.dir }).toString();
     expect(after).toBe(before); // read-only — tree unchanged regardless of outcome
   });
+
+  test("a scope or path that names nothing fails with a message, before any model call", async () => {
+    let calls = 0;
+    const counting: ModelClient = { complete: async (req) => ((calls += 1), fakeModel.complete(req)) };
+    repo.write("src/plain.ts", "export const x = 1;\n");
+    for (const [arg, expected] of [["no/such/scope", "neither an intent scope nor"], ["src/plain.ts", "no decorations"]]) {
+      const result = await runVerify(repo.dir, arg, { modelClient: counting });
+      expect(result.ok).toBe(false);
+      expect(result.text).toContain(expected);
+    }
+    expect(calls).toBe(0);
+  });
+
+  test("a failed model call is one readable line, not a stack trace; a bug still throws", async () => {
+    const failing = (error: Error): ModelClient => ({ complete: async () => Promise.reject(error) });
+    const result = await runVerify(repo.dir, "notifications/send", { modelClient: failing(new Error("claude CLI exited 1: not signed in")) });
+    expect(result.ok).toBe(false);
+    expect(result.text).toContain("notifications/send: the model call failed — claude CLI exited 1: not signed in");
+    expect(result.text).not.toMatch(/\n\s+at /);
+    await expect(runVerify(repo.dir, "notifications/send", { modelClient: failing(new TypeError("bug")) })).rejects.toThrow("bug");
+  });
 });

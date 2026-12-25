@@ -2,7 +2,7 @@ import { describe, test, expect } from "vitest";
 
 import { IntentSchema, type Intent, type RelatesTo } from "@dusk/core-schema";
 
-import { buildIntentGraph, detectRelatesToCycles } from "./graph.js";
+import { buildIntentGraph, detectRelatesToCycles, ORDERING_RELATES_TO_KINDS } from "./graph.js";
 
 function mk(id: string, relates_to: RelatesTo[] = []): Intent {
   return IntentSchema.parse({
@@ -24,6 +24,13 @@ describe("detectRelatesToCycles (P1-T7)", () => {
     const report = detectRelatesToCycles(mapOf(a, b));
     expect(report.hasCycle).toBe(true);
     expect(report.cycles[0]).toEqual(expect.arrayContaining(["api/a", "api/b"]));
+  });
+
+  test("`kinds` narrows the search: mutual siblings are not an ordering cycle", () => {
+    const a = mk("api/a", [{ kind: "sibling", target: "api/b" }]);
+    const b = mk("api/b", [{ kind: "sibling", target: "api/a" }]);
+    expect(detectRelatesToCycles(mapOf(a, b)).hasCycle).toBe(true);
+    expect(detectRelatesToCycles(mapOf(a, b), ORDERING_RELATES_TO_KINDS).hasCycle).toBe(false);
   });
 
   test("an acyclic graph reports no cycle", () => {
