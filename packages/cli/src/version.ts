@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
  * without rebuilding — the stale-build footgun that let a pre-fix engine run).
  */
 
-export type BuildInfo = { sha: string; branch: string; dirty: boolean; builtAt: string };
+export type BuildInfo = { sha: string; branch: string; dirty: boolean; builtAt: string; /** Set in an installed package, which has no repo to be stale against. */ version?: string };
 
 const distDir = (): string => dirname(fileURLToPath(import.meta.url));
 
@@ -39,17 +39,19 @@ export function renderVersion(): string {
   } catch {
     return "dusk: build provenance unreadable (corrupt dist/buildInfo.json). Rebuild: pnpm --filter @dusk/cli build\n";
   }
-  return formatVersion(info, liveHead(dist));
+  return formatVersion(info, info.version ? null : liveHead(dist));
 }
 
 /** Pure formatter (no IO) — the provenance lines + staleness verdict. */
 export function formatVersion(info: BuildInfo, head: string | null): string {
   const lines = [
-    "dusk CLI — build provenance",
+    info.version ? `dusk ${info.version}` : "dusk CLI — build provenance",
     `  built from: ${info.sha ? info.sha.slice(0, 10) : "unknown"} (${info.branch || "?"})${info.dirty ? "  ⚠ +dirty (build included uncommitted changes — not pinned to a commit)" : ""}`,
     `  built at:   ${info.builtAt}`,
   ];
-  if (!head || !info.sha) {
+  if (info.version) {
+    // an installed package: nothing to compare against
+  } else if (!head || !info.sha) {
     lines.push("  status:     (cannot compare to repo HEAD)");
   } else if (head === info.sha) {
     lines.push(`  status:     ✓ matches current repo HEAD${info.dirty ? " (but built dirty — rebuild for an exact-commit guarantee)" : ""}`);

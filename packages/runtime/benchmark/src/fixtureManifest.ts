@@ -53,9 +53,10 @@ export type SeededManifest = {
   fixtures: SeededFixture[];
 };
 
-/** The checked-in fixture package root (workspace-excluded; design D7). */
+/** The fixture package root: checked in (workspace-excluded; design D7), or shipped beside an installed CLI. */
 export function seededViolationsRoot(): string {
-  return fileURLToPath(new URL("../../../fixtures/seeded-violations", import.meta.url));
+  const shipped = fileURLToPath(new URL("../assets/seeded-violations", import.meta.url));
+  return existsSync(shipped) ? shipped : fileURLToPath(new URL("../../../fixtures/seeded-violations", import.meta.url));
 }
 
 function listFiles(dir: string): string[] {

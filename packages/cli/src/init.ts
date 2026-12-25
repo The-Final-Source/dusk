@@ -17,24 +17,26 @@ import { mergeHook, type ConflictResolver, type MergeAction } from "./settingsMe
 // standalone repo (see computeHookCommand).
 export const DEFAULT_HOOK_COMMAND = 'node "$CLAUDE_PROJECT_DIR/node_modules/@dusk/pre-tool-use/dist/cli.js"';
 
+/** The gate, by its path under a project's node_modules: the monorepo package, or the installed release. */
+const IN_REPO_GATES = ["node_modules/@dusk/pre-tool-use/dist/cli.js", "node_modules/@dusk/cli/dist/hook.js"];
+
 /**
- * Resolve the installed gate CLI to an absolute path from THIS package's own
- * location (cwd-independent), via the pnpm node_modules symlink beside the
- * compiled CLI. Returns null if it cannot be found.
+ * The gate beside THIS CLI (cwd-independent): `hook.js` in an installed release,
+ * the workspace package in the monorepo. Without it there is nothing to install,
+ * and a hook command that resolves to nothing fails OPEN — so this throws.
  */
-function resolveGateCli(): string | null {
-  try {
-    const cliPkgRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-    const candidate = join(cliPkgRoot, "node_modules/@dusk/pre-tool-use/dist/cli.js");
-    return existsSync(candidate) ? realpathSync(candidate) : null;
-  } catch {
-    return null;
-  }
+function resolveGateCli(): string {
+  const dist = dirname(fileURLToPath(import.meta.url));
+  const candidates = [join(dist, "hook.js"), join(dist, "../node_modules/@dusk/pre-tool-use/dist/cli.js")];
+  const found = candidates.find((path) => existsSync(path));
+  if (!found) throw new Error(`this Dusk install is incomplete: its write gate is missing (looked for ${candidates.join(", ")}); reinstall it`);
+  return realpathSync(found);
 }
 
 /**
  * The PreToolUse hook command for a target repo. For a dusk-monorepo package the
- * gate is reachable under `<root>/node_modules`, so use the portable, git-safe
+ * gate is reachable under `<root>/node_modules` (as it is where the release is a
+ * devDependency), so use the portable, git-safe
  * `$CLAUDE_PROJECT_DIR` form. For an EXTERNAL standalone repo (no `@dusk/*` in
  * its node_modules — e.g. the greenfield POC) that form resolves to a
  * nonexistent path and the gate fails open; bake the absolute path to the
@@ -42,10 +44,8 @@ function resolveGateCli(): string | null {
  * external-repo gate-resolution fix surfaced by the greenfield de-risk.)
  */
 export function computeHookCommand(root: string): string {
-  const inRepoGate = join(root, "node_modules/@dusk/pre-tool-use/dist/cli.js");
-  if (existsSync(inRepoGate)) return DEFAULT_HOOK_COMMAND;
-  const abs = resolveGateCli();
-  return abs ? `node ${JSON.stringify(abs)}` : DEFAULT_HOOK_COMMAND;
+  const inRepoGate = IN_REPO_GATES.find((path) => existsSync(join(root, path)));
+  return inRepoGate ? `node "$CLAUDE_PROJECT_DIR/${inRepoGate}"` : `node ${JSON.stringify(resolveGateCli())}`;
 }
 
 export type InitOptions = { hookCommand?: string; conflictResolver?: ConflictResolver };
