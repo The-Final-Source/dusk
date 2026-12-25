@@ -81,7 +81,7 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
     }
     case "validate": {
       if (wantsHelp(rest)) return process.stdout.write("dusk validate — validate all intents under .ia/intents\n"), 0;
-      const result = validateIntents(root);
+      const result = validateIntents(root, rest[0]);
       if (result.ok) {
         process.stdout.write(`validate: ${result.count} intents OK\n`);
         return 0;

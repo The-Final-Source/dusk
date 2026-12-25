@@ -20,7 +20,7 @@ describe("Phase 1 substrate — end-to-end smoke (phase-landing)", () => {
   test("the canonical intents parse and validate (6 Phase-1 + 3 Phase-2 + 3 Phase-3 + 1 Phase-4)", () => {
     const tree = loadIntentTree(CANONICAL);
     expect(tree.failures).toEqual([]);
-    expect(tree.intents.size).toBe(13);
+    expect(tree.intents.size).toBe(14);
     expect(tree.intents.has("api/pagination/cursor-only/cursor-decode")).toBe(true);
     // Phase-4 addition: the cursor-only PARENT (Stage-2 tension fixture — 10.1).
     expect(tree.intents.has("api/pagination/cursor-only")).toBe(true);
