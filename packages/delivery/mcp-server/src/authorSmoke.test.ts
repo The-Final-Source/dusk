@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -106,13 +107,23 @@ const seedFile = (rel: string, content: string): void => {
   writeFileSync(full, content, "utf8");
 };
 
+/** dusk implement works from commits: seeded and newly authored intents have to be committed first, as a user would. */
+const commitIntents = (): void => {
+  execFileSync("git", ["add", ".ia/intents"], { cwd: mg.repoDir });
+  execFileSync("git", ["commit", "-qm", "intents"], { cwd: mg.repoDir });
+};
+
 const diskIndex = (): DerivedIndex => buildDerivedIndex([], loadIntentTree(join(mg.repoDir, ".ia/intents")).intents);
 
+let attempts = 0;
 const implementDeps = (sessionId: string, over: Partial<RunImplementDeps> = {}): RunImplementDeps => ({
   rootDir: mg.repoDir,
   sessionId,
   env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
-  taskRunner: async () => ({ output: "ok", model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 }),
+  taskRunner: async (call) => {
+    if (call.subagentType === "dusk-engineer") writeFileSync(join(call.workspaceDir!, "draft.ts"), `export const draft = ${attempts};\n`);
+    return { output: `Changed the draft.\nApproach: attempt-${++attempts}`, model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 };
+  },
   verifierFactory: makeScriptedVerdictFactory((ctx) => ({ intent_path: ctx.intentPath, decision: "accept", per_triple: [], aggregate_rationale: "ok" })),
   buildIndex: diskIndex,
   clock: fixedClock(1_000),
@@ -130,6 +141,8 @@ describe("5.4 / P4-T8 — pause → drive the REAL Author flow → resume comple
   test("the dusk_implement ↔ dusk_author loop closes against one repo", async () => {
     seedFile(".ia/intents/api/pagination/cursor-only/intent.yaml", PARENT_INTENT);
     seedFile(".ia/intents/api/pagination/cursor-only/cursor-decode/intent.yaml", SIBLING_INTENT);
+
+    commitIntents();
 
     // 1 — pause with the ENRICHED seed (the Sprint-5 stub is gone).
     const paused = await runImplement(
@@ -168,6 +181,8 @@ describe("5.4 / P4-T8 — pause → drive the REAL Author flow → resume comple
     // Authored intent is immediately resolvable on disk.
     expect(readIntentFile(join(mg.repoDir, ".ia/intents/api/pagination/cursor-only/cursor-encode/intent.yaml")).success).toBe(true);
 
+    commitIntents();
+
     // 3 — resume the paused pipeline: the Decomposer re-runs and now resolves the ref.
     const resumed = await runImplement({ resumeToken: token }, implementDeps("p4-smoke-resume"));
     expect(resumed.success).toBe(true);
@@ -175,7 +190,7 @@ describe("5.4 / P4-T8 — pause → drive the REAL Author flow → resume comple
     expect(resumed.value.commits.length).toBeGreaterThanOrEqual(1);
 
     // 4 — checkpoint consumed on the Step-1 transition (single-use preserved).
-    const again = await runImplement({ resumeToken: token }, implementDeps("p4-smoke-resume", { rebuildIndex: true }));
+    const again = await runImplement({ resumeToken: token }, implementDeps("p4-smoke-resume"));
     expect(again.success).toBe(false);
     if (again.success) return;
     expect(again.error.kind).toBe("implement_resume_token_expired");
@@ -232,6 +247,8 @@ describe("6.3 / smoke Variant B — L2 error → l2_recovery dialog → refined 
     if (!reloaded.success) return;
     expect(reloaded.intent.triples?.[0].object).toBe("a typed serialized widget");
 
+    commitIntents();
+
     // 4 — the user re-invokes dusk_implement (no auto-restore) and the bead completes.
     const retried = await runImplement({ request: "implement the widget endpoint", scopeHint: ["api/widget"] }, implementDeps("p4-l2-retry"));
     expect(retried.success).toBe(true);
@@ -278,6 +295,7 @@ triples:
   test("the bead re-run's Verifier spawns see the refreshed triple; the run completes", async () => {
     seedFile(".ia/intents/notifications/send/intent.yaml", SEND_INTENT);
     seedFile(".ia/intents/notifications/send/unit-tests/intent.yaml", SEND_TESTS_INTENT);
+    commitIntents();
 
     const decoratedIndex = (): DerivedIndex =>
       buildDerivedIndex(
@@ -306,7 +324,6 @@ triples:
 
     // 2 — resolve via the rewired modify_triple verb (scoped dialog, NOT inline payload).
     const runtime = authorRuntime([]);
-    seedFile(`.ia/runtime/beads/${report!.bead_id}/freeze-state.json`, JSON.stringify({ bead_id: report!.bead_id, livelock_report: report }));
     const writeDeps: WriteSurfaceDeps = {
       ...implementDeps("p4-livelock"),
       gate: () => ({ blocked: false }),
@@ -329,14 +346,14 @@ triples:
     const finalized = await runtime.finalize({ dialog_id: dialogId });
     expect(finalized.success).toBe(true);
 
-    // 4 — the bead resumes (re-invocation rebuilds the snapshot): every Verifier
-    //     spawn in the new run reads the REFRESHED triple from its index.
+    commitIntents();
+
+    // 4 — the paused bead resumes: its worktree is brought up to the commit with the
+    //     revised intent, and every Verifier spawn reads the REFRESHED triple.
     let tripleSeenByRun: string | undefined;
     const resumed = await runImplement(
-      { request: "notifications send ordering", scopeHint: ["notifications/send"] },
+      { resumeToken: report!.bead_id },
       implementDeps("p4-livelock-resume", {
-        // The re-invocation happens later in wall-clock time → a fresh bead id
-        // (the paused bead's worktree is preserved per the livelock contract).
         clock: fixedClock(2_000),
         buildIndex: () => {
           const idx = decoratedIndex();

@@ -10,5 +10,6 @@ export function caller(flag: boolean): string {
 
 // @intent demo/beta [do-beta]
 function betaPath(): string {
+  // @intent demo/beta [do-beta]
   return "beta";
 }

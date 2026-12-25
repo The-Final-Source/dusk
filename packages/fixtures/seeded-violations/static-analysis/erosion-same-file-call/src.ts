@@ -8,5 +8,6 @@ export function caller(): string {
 
 // @intent demo/beta [do-beta]
 function helper(): string {
+  // @intent demo/beta [do-beta]
   return "beta";
 }

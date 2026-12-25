@@ -41,7 +41,10 @@ const deps = (sessionId: string): WriteSurfaceDeps => ({
   rootDir: mg.repoDir,
   sessionId,
   env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
-  taskRunner: async () => ({ output: "ok", model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 }),
+  taskRunner: async (call) => {
+    if (call.subagentType === "dusk-engineer") writeFileSync(join(call.workspaceDir!, "draft.ts"), "export const draft = 1;\n");
+    return { output: "ok", model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 };
+  },
   verifierFactory: acceptFactory,
   buildIndex,
   clock: fixedClock(1_000),

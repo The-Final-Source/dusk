@@ -43,22 +43,12 @@ export type ActiveRun = {
   beads: Map<string, BeadSummary>;
   /** Per-bead deltas, keyed by bead-id (never consulted by the read path). */
   deltas: Map<string, BeadDelta>;
-  /** Sub-agent calls currently running (what a cancel drains). */
-  inFlightTasks: number;
-  /** Commits already landed on the user's branch by this run. */
-  landed: Array<{ bead_id: string; commit_sha: string }>;
-  /** Resolves when the run has ended, however it ended. */
-  finished: Promise<void>;
 };
 
 let current: ActiveRun | undefined;
-let markFinished: (() => void) | undefined;
 
 export function startActiveRun(sessionId: string, snapshot: SessionSnapshot): ActiveRun {
-  const finished = new Promise<void>((resolve) => {
-    markFinished = resolve;
-  });
-  current = { sessionId, snapshot, beads: new Map(), deltas: new Map(), inFlightTasks: 0, landed: [], finished };
+  current = { sessionId, snapshot, beads: new Map(), deltas: new Map() };
   return current;
 }
 
@@ -66,8 +56,6 @@ export const getActiveRun = (): ActiveRun | undefined => current;
 
 export function endActiveRun(): void {
   current = undefined;
-  markFinished?.();
-  markFinished = undefined;
 }
 
 export function upsertBead(run: ActiveRun, summary: BeadSummary): void {

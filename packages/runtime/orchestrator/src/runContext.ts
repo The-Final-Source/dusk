@@ -42,20 +42,15 @@ export function createRunContext(input: { deps: RunImplementDeps; snapshot: Sess
   // Cancel is flag-and-drain (RFC §10.1.2): the call in flight finishes, the next never starts.
   const spawn: BoundSpawn = async (params) => {
     if (params.beadId && isCancelled(params.beadId)) return err(cancelledError(params.beadId));
-    run.inFlightTasks += 1;
-    try {
-      return await spawnSubAgent(params, {
-        rootDir: deps.rootDir,
-        env: deps.env,
-        clock: deps.clock,
-        taskRunner: deps.taskRunner,
-        verifierFactory: deps.verifierFactory,
-        traceSink,
-        indexSnapshotId: snapshot.id,
-      });
-    } finally {
-      run.inFlightTasks -= 1;
-    }
+    return spawnSubAgent(params, {
+      rootDir: deps.rootDir,
+      env: deps.env,
+      clock: deps.clock,
+      taskRunner: deps.taskRunner,
+      verifierFactory: deps.verifierFactory,
+      traceSink,
+      indexSnapshotId: snapshot.id,
+    });
   };
 
   const emit = (fields: DeterministicTrace): string => {

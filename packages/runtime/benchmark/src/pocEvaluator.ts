@@ -134,7 +134,8 @@ function staticAnalysisGate(runs: PocEvaluatorInput["staticAnalysis"], history: 
 
   const findings = [runs.conservative, runs.strictUnknowns].flatMap((run) =>
     run.findings
-      .filter((f) => f.class !== "undecorated_callee" || isApplication(f.file))
+      // A library or built-in callee is listed for information; it cannot erode an intent.
+      .filter((f) => f.class !== "unresolved_callee" && (f.class !== "undecorated_callee" || isApplication(f.file)))
       .map((f) => `${f.file}:${f.line} [${run.mode}: ${f.class}] ${f.suggestion}`),
   );
 

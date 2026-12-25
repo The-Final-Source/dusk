@@ -102,7 +102,6 @@ export async function runDag(ctx: RunContext, input: RunDagInput): Promise<Runti
     if (!merged.success) return merged;
     for (const c of merged.value.resolvedConflicts) warnings.push(`merge conflict in ${c.file} was decided by decoration specificity (${c.reason}) — review it`);
     commits.push(...landing);
-    run.landed.push(...landing.map(({ bead_id, commit_sha }) => ({ bead_id, commit_sha })));
     return ok(undefined);
   };
 

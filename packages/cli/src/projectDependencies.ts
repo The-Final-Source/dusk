@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 
 import { clip, runCommand, type CommandResult } from "./runCommand.js";
@@ -76,6 +76,7 @@ export async function ensureDependencies(input: EnsureDependenciesInput): Promis
   const { rootDir, workspaceDir, worktreePath } = input;
   if (!existsSync(join(workspaceDir, "package.json"))) return { kind: "ready" };
   const repoRoot = git(rootDir, ["rev-parse", "--show-toplevel"]).trim();
+  if (realpathSync(worktreePath) === realpathSync(repoRoot)) return { kind: "ready" }; // the user's own checkout is theirs to install
   const links = [...new Set([relative(worktreePath, workspaceDir), ""])].map((rel) => ({
     target: join(worktreePath, rel, "node_modules"),
     source: join(repoRoot, rel, "node_modules"),

@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { relative } from "node:path";
 
 /**
  * Vitest → Dusk's own test-result schema. Dusk reads only this schema, never a
@@ -23,7 +24,7 @@ function emit(cases, completed) {
 const suitesOf = (collection) => [...collection].flatMap((child) => (child.type === "suite" ? [child, ...suitesOf(child.children)] : []));
 
 function casesOfModule(module) {
-  const file = module.relativeModuleId ?? module.moduleId;
+  const file = relative(process.cwd(), module.moduleId);
   const cases = [...module.children.allTests()].map((t) => {
     const { state, errors } = t.result();
     const outcome = state === "passed" ? "passed" : state === "failed" ? "failed" : "not_run";

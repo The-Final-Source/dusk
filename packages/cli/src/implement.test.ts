@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { buildDerivedIndex } from "@dusk/core-index";
 
 import { chooseVerifierRoute } from "@dusk/runtime-verifier";
 
-import { ENGINEER_FILE_INSTRUCTION } from "./engineerAgent.js";
+import { ENGINEER_FILE_INSTRUCTION, engineerArgs } from "./engineerAgent.js";
 import { loadConfig } from "./project.js";
 import { gateWorktreeEdits } from "./worktreeGate.js";
 
@@ -112,7 +112,12 @@ beforeEach(() => {
     "id: api/x\ndescription: d\nobligation: must\ntriples:\n  - id: a\n    subject: s\n    predicate: p\n    object: o\n",
   );
   mkdirSync(join(dir, "src"), { recursive: true });
+  commitAll();
 });
+const commitAll = (): void => {
+  execFileSync("git", ["-C", dir, "add", "-A"]);
+  execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "scaffold"]);
+};
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
@@ -186,6 +191,7 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
 
   test("an ignored comment-less file (decoration.ignore glob) is not coverage-checked", () => {
     writeFileSync(join(dir, "dusk.config.yml"), "version: 1\ndecoration:\n  ignore:\n    - generated/**\n");
+    commitAll();
     mkdirSync(join(dir, "generated"), { recursive: true });
     writeFileSync(join(dir, "generated/schema.json"), '{\n  "x": 1\n}\n');
     writeFileSync(join(dir, "src/keep.ts"), intentX);
@@ -207,5 +213,74 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
     const result = gateWorktreeEdits(dir, loadConfig(dir));
     expect(result.blocked).toBe(true);
     expect(result.rejection).toContain("missing_decorator");
+  });
+
+  test("it fails closed when git cannot say what changed", () => {
+    rmSync(join(dir, ".git"), { recursive: true });
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
+    expect(result.blocked).toBe(true);
+    expect(result.rejection).toContain("could not be inspected");
+  });
+
+  test("edits to the contract are undone and rejected; the rest of the draft stays", () => {
+    const intentFile = join(intentDir("api/x"), "intent.yaml");
+    const before = readFileSync(intentFile, "utf8");
+    const config = loadConfig(dir);
+    writeFileSync(intentFile, before.replace("obligation: must", "obligation: may"));
+    mkdirSync(intentDir("api/invented"), { recursive: true });
+    writeFileSync(join(intentDir("api/invented"), "intent.yaml"), "id: api/invented\n");
+    writeFileSync(join(dir, "dusk.config.yml"), "version: 1\ndecoration:\n  ignore: ['**']\n"); // would switch the gate off
+    writeFileSync(join(dir, "src/clean.ts"), "// @intent api/x [a]\nexport const v = 1;\n");
+    const result = gateWorktreeEdits(dir, config);
+    expect(result.blocked).toBe(true);
+    for (const file of ["api/x/intent.yaml", "api/invented/intent.yaml", "dusk.config.yml"]) expect(result.rejection).toContain(file);
+    expect(readFileSync(intentFile, "utf8")).toBe(before);
+    expect(existsSync(join(intentDir("api/invented"), "intent.yaml"))).toBe(false);
+    expect(gateWorktreeEdits(dir, config)).toEqual({ blocked: false }); // src/clean.ts survived, nothing else to reject
+  });
+
+  test("a changed JSON file is checked against the sidecar it already had", () => {
+    writeFileSync(join(dir, "package.json"), '{\n  "name": "demo"\n}\n');
+    writeFileSync(join(dir, "package.json.intent"), sidecarFor("package.json", [{ anchor: "/name", marker: "intent", intent_path: "api/x" }]));
+    commitAll();
+    writeFileSync(join(dir, "package.json"), '{\n  "name": "demo",\n  "version": "1.0.0"\n}\n');
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
+    expect(result.rejection).toContain("uncovered_target_lines at package.json:3");
+    expect(result.rejection).not.toContain("no package.json.intent sidecar");
+  });
+
+  test("every offending file is reported at once", () => {
+    writeFileSync(join(dir, "src/one.ts"), "export const a = 1;\n");
+    writeFileSync(join(dir, "src/two.ts"), "export const b = 1;\n");
+    const { rejection } = gateWorktreeEdits(dir, loadConfig(dir));
+    expect(rejection).toContain("src/one.ts");
+    expect(rejection).toContain("src/two.ts");
+  });
+
+  test("in a sub-package project, paths are project-relative and the rest of the repo is off limits", () => {
+    const pkg = join(dir, "packages/app");
+    mkdirSync(join(pkg, ".ia/intents/api/x"), { recursive: true });
+    writeFileSync(join(pkg, "dusk.config.yml"), "version: 1\n");
+    writeFileSync(join(pkg, ".ia/intents/api/x/intent.yaml"), readFileSync(join(intentDir("api/x"), "intent.yaml")));
+    commitAll();
+    mkdirSync(join(pkg, "src"));
+    writeFileSync(join(pkg, "src/dirty.ts"), "export const v = 1;\n");
+    expect(gateWorktreeEdits(pkg, loadConfig(pkg), dir).rejection).toContain("missing_decorator at src/dirty.ts");
+    writeFileSync(join(dir, "src/outside.ts"), "export const v = 1;\n");
+    expect(gateWorktreeEdits(pkg, loadConfig(pkg), dir).rejection).toContain("restored: src/outside.ts");
+    expect(existsSync(join(dir, "src/outside.ts"))).toBe(false);
+  });
+});
+
+describe("the Engineer's sandbox", () => {
+  test("writes are never pre-approved, and it has no shell", () => {
+    const args = engineerArgs("m");
+    expect(args[args.indexOf("--allowed-tools") + 1]).toBe("Read,Glob,Grep");
+    expect(args[args.indexOf("--tools") + 1]).not.toContain("Bash");
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
+  });
+
+  test("the instruction asks for the approach label the livelock detector reads", () => {
+    expect(ENGINEER_FILE_INSTRUCTION).toMatch(/Approach: <short-kebab-case-label>$/);
   });
 });

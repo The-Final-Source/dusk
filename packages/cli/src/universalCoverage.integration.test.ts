@@ -33,6 +33,8 @@ beforeEach(() => {
   write("dusk.config.yml", "version: 1\n");
   write(".ia/intents/api/handler/intent.yaml", intentYaml("api/handler"));
   write(".ia/intents/pkg/manifest/intent.yaml", intentYaml("pkg/manifest"));
+  execFileSync("git", ["-C", dir, "add", "-A"]);
+  execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "scaffold"]);
   // comment-bearing file, decorated inline
   write("src/handler.ts", "// @intent api/handler\nexport const handler = () => 1;\n");
   // comment-less file, covered by a whole-file sidecar

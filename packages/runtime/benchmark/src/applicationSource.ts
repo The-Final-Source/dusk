@@ -75,7 +75,7 @@ const EXEMPT_RULES: ReadonlyArray<{ reason: string; kind: "data" | "code"; match
 
   // --- `dusk init` output (the `.ia/` + `.claude/` scaffold and the project Dusk config). ---
   { reason: "dusk-init-ia-scaffold", kind: "data", match: (p) => p.startsWith(".ia/") },
-  { reason: "dusk-init-config", kind: "data", match: (p) => p === "dusk.config.yml" },
+  { reason: "dusk-init-config", kind: "data", match: (p) => p === "dusk.config.yml" || p === ".mcp.json" },
   { reason: "dusk-init-claude-scaffold", kind: "data", match: (p) => p.startsWith(".claude/") },
 
   // --- Generated migrations: drizzle-kit writes SQL plus `meta/*.json`, nothing else. ---

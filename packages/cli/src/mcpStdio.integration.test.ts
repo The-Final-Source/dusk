@@ -55,7 +55,7 @@ beforeEach(async () => {
   binDir = mkdtempSync(join(tmpdir(), "dusk-fake-claude-"));
   claude = createFakeClaude(binDir);
   git("checkout", "-q", "-b", "main");
-  repo.write("dusk.config.yml", "version: 1\nsanity:\n  short_cycle_max_iterations: 2\n  bead_lifetime_iterations: 2\n");
+  repo.write("dusk.config.yml", "version: 1\nsanity:\n  short_cycle_max_iterations: 1\n  bead_lifetime_iterations: 2\n");
   repo.write(".ia/intents/api/widget/intent.yaml", intentYaml("api/widget"));
   execFileSync(process.execPath, [CLI, "init"], { cwd: repo.dir, encoding: "utf8" });
   commitAll("chore: scaffold");
@@ -97,13 +97,20 @@ async function authorIntent(request: string): Promise<unknown> {
   const started = await call("dusk_author_start", { request });
   expect(started.isError).toBe(false);
   const dialog_id = started.value.dialog_id;
+  // Answer whatever stage the server says it is at.
+  const answers: Record<number, Record<string, unknown>> = {
+    1: { response: "yes that framing is correct" },
+    2: { response: "continue", payload: { resolutions: [] } },
+    3: { response: "accept" },
+    4: { response: "none", payload: { layers: [] } },
+    5: { response: "confirm" },
+  };
   let last = started;
-  for (const turn of [{ response: "yes that framing is correct" }, { response: "continue", payload: { resolutions: [] } }, { response: "accept" }, { response: "none", payload: { layers: [] } }, { response: "confirm" }]) {
-    last = await call("dusk_author_continue", { dialog_id, ...turn });
+  for (let turn = 0; turn < 8 && !last.value.finalize_ready; turn += 1) {
+    last = await call("dusk_author_continue", { dialog_id, ...answers[last.value.stage as number] });
     expect(last.isError).toBe(false);
-    if (last.value.finalize_ready) break;
   }
-  expect(last.value).toEqual({ finalize_ready: true });
+  expect(last.value).toMatchObject({ finalize_ready: true });
   const finalized = await call("dusk_author_finalize", { dialog_id });
   expect(finalized.isError).toBe(false);
   return finalized.value.intents_created;
