@@ -28,6 +28,15 @@
 - **WHEN** `dusk verify no/such/scope` runs
 - **THEN** it exits non-zero, says what was not found, and makes no model call
 
+### Requirement: `dusk resolve` decides a livelock from the terminal
+
+`dusk resolve <bead-id> <accept_test_as_is|modify_triple|escalate>` SHALL act exactly as the `dusk_resolve_livelock` tool does and print the next command. A livelock error SHALL name it.
+
+#### Scenario: A run started in the terminal is finished there
+
+- **WHEN** a bead is paused on a livelock and the operator runs `dusk resolve <bead-id> accept_test_as_is`
+- **THEN** the decision is recorded for the resume path and the output names `dusk implement --resume <bead-id>`
+
 ## MODIFIED Requirements
 
 ### Requirement: `dusk init` installs the gate idempotently and never clobbers

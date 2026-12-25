@@ -46,6 +46,7 @@ In Claude Code, `/dusk-author` runs the same dialog, and the `dusk_*` tools do e
 | `dusk validate [scope]` | Check the intents: schema, references, cycles, rules that can never apply |
 | `dusk verify <path or scope>` | Ask the Verifier whether the code satisfies its intents |
 | `dusk inspect <intent>` | Show who claims an intent and which clauses are satisfied |
+| `dusk resolve <bead> <decision>` | Decide a test that the Verifier and the Engineer cannot agree on |
 | `dusk doctor` | Check the installation, every decoration and the gate |
 | `dusk doctor --static-analysis` | Find code that calls into intents it does not declare |
 | `dusk audit --poc <root>` | Audit a project built entirely through Dusk |

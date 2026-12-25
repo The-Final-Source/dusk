@@ -13,6 +13,7 @@ import { runStaticAnalysis } from "./doctorStaticAnalysis.js";
 import { AUDIT_HELP, runAuditCli } from "./audit.js";
 import { runImplementCli } from "./implement.js";
 import { AUTHOR_HELP, runAuthorCli } from "./author.js";
+import { RESOLVE_HELP, runResolveCli } from "./resolve.js";
 import { MCP_HELP, runMcpServer } from "./mcp.js";
 import { renderVersion, VERSION_HELP } from "./version.js";
 
@@ -26,6 +27,7 @@ Usage:
   dusk roles                  List the nine installed role files (memory, model, skill count)
   dusk skills                 Introspect installed role-bound skills, grouped by role
   dusk implement <request>    Run the 9-step pipeline (mirror of dusk_implement); --resume <id> to continue
+  dusk resolve <bead-id> <decision>   Decide a test the Verifier and the Engineer cannot agree on
   dusk author <request>       Open an intent-authoring dialog (mirror of dusk_author_*); --continue / --finalize
   dusk mcp                    Serve the dusk_* tools over stdio for an MCP host (Claude Code, etc.)
   dusk benchmark              Run the seeded-violations benchmark / fresh-Verifier audit / dogfood evaluation
@@ -48,7 +50,7 @@ const HELP_TEXT: Record<string, string> = {
   skills:
     "dusk skills\n  Enumerate installed role-bound skills grouped by role, matching the layout\n  under .claude/skills/dusk/<role>/.\n  Flags: (none)\n  Example: dusk skills\n",
   implement:
-    "dusk implement <request>\n  Run the 9-step implementation pipeline (mirror of the dusk_implement MCP tool;\n  primarily for debugging). Runs the Verifier on the ambient Claude Code model.\n  Flags: --scope <intent,..>               restrict decomposition to these intent paths (comma-separated)\n         --base-ref <ref>                  diff/branch the run against this git ref instead of HEAD\n         --resume <bead-id|resume-token>   resume a paused or L3-frozen run\n  Example: dusk implement \"add cursor decoding for paginated lists\"\n  Example: dusk implement \"add the list endpoint\" --scope notifications/list,notifications/list/unit-tests\n  Example: dusk implement \"wire logging\" --base-ref main\n  Example: dusk implement --resume rt_20260610120000001\n",
+    "dusk implement <request>\n  Run the 9-step implementation pipeline (mirror of the dusk_implement MCP tool)\n  on the ambient Claude Code model.\n  Flags: --scope <intent,..>               restrict decomposition to these intent paths (comma-separated)\n         --base-ref <ref>                  diff/branch the run against this git ref instead of HEAD\n         --resume <bead-id|resume-token>   resume a paused or L3-frozen run\n  Example: dusk implement \"add cursor decoding for paginated lists\"\n  Example: dusk implement \"add the list endpoint\" --scope notifications/list,notifications/list/unit-tests\n  Example: dusk implement \"wire logging\" --base-ref main\n  Example: dusk implement --resume rt_20260610120000001\n",
 };
 
 const DOCTOR_HELP =
@@ -123,6 +125,15 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
         return rest.length === 0 && !wantsHelp(rest) ? 1 : 0;
       }
       const result = await runImplementCli(root, rest);
+      process.stdout.write(result.text);
+      return result.ok ? 0 : 1;
+    }
+    case "resolve": {
+      if (wantsHelp(rest) || rest.length === 0) {
+        process.stdout.write(RESOLVE_HELP);
+        return rest.length === 0 && !wantsHelp(rest) ? 1 : 0;
+      }
+      const result = await runResolveCli(root, rest);
       process.stdout.write(result.text);
       return result.ok ? 0 : 1;
     }

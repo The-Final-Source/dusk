@@ -113,7 +113,7 @@ function takeLivelockDecision(deps: RunImplementDeps, record: FreezeResumeState)
         recoverable: true,
         bead_id: record.bead_id,
         details: { livelock_report: report },
-        recovery_hint: "dusk_resolve_livelock({bead_id, verb: accept_test_as_is | modify_triple | escalate}), then resume",
+        recovery_hint: `decide with \`dusk resolve ${record.bead_id} <accept_test_as_is|modify_triple|escalate>\` (or the dusk_resolve_livelock tool), then resume`,
       }),
     );
   }

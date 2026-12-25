@@ -203,7 +203,7 @@ export async function processBead(ctx: RunContext, input: BeadInput): Promise<Be
         bead_id: beadId,
         step: 6,
         details: { livelock_report: report },
-        recovery_hint: "dusk_resolve_livelock({bead_id, verb: accept_test_as_is | modify_triple | escalate}), then resume",
+        recovery_hint: `decide with \`dusk resolve ${beadId} <accept_test_as_is|modify_triple|escalate>\` (or the dusk_resolve_livelock tool), then resume`,
       }),
       { livelock_report: report },
     );

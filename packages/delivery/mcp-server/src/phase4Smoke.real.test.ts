@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildDerivedIndex, type DerivedIndex } from "@dusk/core-index";
-import { loadIntentTree } from "@dusk/core-graph";
+import type { DerivedIndex } from "@dusk/core-index";
 import { readIntentFile } from "@dusk/core-parser";
 import { DuskConfigSchema } from "@dusk/core-schema";
 import {
@@ -18,6 +17,8 @@ import { clearSnapshot, readRuntimeEnv, runImplement, spawnSubAgent, type RunImp
 import { claudeCodeAvailable, claudeCodeModelClient } from "@dusk/runtime-verifier";
 import { createMockGitWorktree, isTransportError, makeScriptedVerdictFactory, makeDuskTestCapture, type MockGitWorktree } from "@dusk/test-harness";
 import { describe, expect, test } from "vitest";
+
+import { loadProjectContext } from "./context.js";
 
 /**
  * 10.3 Primary — the Phase-4 phase-landing smoke: "author then resume,
@@ -99,13 +100,20 @@ async function runPrimaryOnce(iteration: number): Promise<string | null> {
     };
     commitIntents();
 
-    const diskIndex = (): DerivedIndex => buildDerivedIndex([], loadIntentTree(join(mg.repoDir, ".ia/intents")).intents);
+    const diskIndex = (dir?: string): DerivedIndex => loadProjectContext(dir ?? mg.repoDir).index;
     const implementDeps = (sessionId: string, clockMs: number): RunImplementDeps => ({
       rootDir: mg.repoDir,
       sessionId,
       env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
       taskRunner: async (call) => {
-        if (call.subagentType === "dusk-engineer") writeFileSync(join(call.workspaceDir!, `draft-${basename(call.workspaceDir!)}.ts`), "export const draft = 1;\n");
+        if (call.subagentType === "dusk-engineer") {
+          // The Engineer is a stub here (the Author is what is under test), so it leaves the one thing the
+          // pipeline looks for: a file claiming the intent it was given.
+          const intent = /## The intent \(\.ia\/intents\/(.+?)\/intent\.yaml\)/.exec(call.prompt)![1];
+          const isTest = intent.endsWith("/unit-tests");
+          const file = `${intent.replaceAll("/", "-")}${isTest ? ".unit.test" : ""}.ts`;
+          writeFileSync(join(call.workspaceDir!, file), `// ${isTest ? "@intent-test-file" : "@intent-file"} ${intent}\nexport const draft = 1;\n`);
+        }
         return { output: "ok", model: MODEL, promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 };
       },
       verifierFactory: makeScriptedVerdictFactory((ctx) => ({ intent_path: ctx.intentPath, decision: "accept", per_triple: [], aggregate_rationale: "ok" })),

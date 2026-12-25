@@ -178,7 +178,7 @@ export type LivelockResolutionResponse = { next_step: string } & (
  * REMOVED (Phase-4 design D5): passing it is `config_invalid`.
  */
 export async function duskResolveLivelock(
-  deps: WriteSurfaceDeps,
+  deps: Pick<WriteSurfaceDeps, "rootDir" | "clock" | "authorRuntime">,
   args: { bead_id: string; verb: LivelockResolutionVerb; dialog_init?: Record<string, unknown>; payload?: unknown },
 ): Promise<RuntimeResult<LivelockResolutionResponse>> {
   if (args.payload !== undefined) {
