@@ -133,7 +133,9 @@ echo ""
 SCOPE="@${PROJECT_NAME}"
 DB_USER="${PROJECT_NAME//-/_}_user"
 DB_NAME="${PROJECT_NAME//-/_}"
+# Separate secrets: the local one must never open the deployed database.
 DB_PASSWORD=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 32)
+LOCAL_DB_PASSWORD=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 32)
 PROJECT_DOMAIN="${PROJECT_NAME}.${DOMAIN_SUFFIX}"
 
 echo ""
@@ -430,7 +432,6 @@ sedi "s|\"trpc-template\"|\"${PROJECT_NAME}\"|g" package.json
 
 sedi "s|template_db|${DB_NAME}|g" docker-compose.yml
 sedi "s|template_user|${DB_USER}|g" docker-compose.yml
-sedi "s|template_pass|${DB_PASSWORD}|g" docker-compose.yml
 
 # Mobile app placeholders
 APP_DISPLAY_NAME=$(echo "$PROJECT_NAME" | sed 's/-/ /g' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) substr($i,2)}1')
@@ -455,7 +456,8 @@ step "2/11" "Creating local .env..."
 
 cat > .env <<ENV
 # Database (local docker compose)
-DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@localhost:5432/${DB_NAME}
+DATABASE_URL=postgresql://${DB_USER}:${LOCAL_DB_PASSWORD}@localhost:5432/${DB_NAME}
+POSTGRES_PASSWORD=${LOCAL_DB_PASSWORD}
 
 # Auth0
 AUTH0_ISSUER_BASE_URL=https://${AUTH0_DOMAIN}

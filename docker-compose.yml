@@ -4,9 +4,9 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: dusk_user
-      POSTGRES_PASSWORD: sMlJrjwrK47eCTiLdr6OqYX79pCIqh
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (the password in DATABASE_URL)}
       POSTGRES_DB: dusk
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
