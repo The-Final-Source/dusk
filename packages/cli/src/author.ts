@@ -2,6 +2,9 @@ import { createAuthorRuntime, makeModelAuthorGenerator, type AuthorRuntime } fro
 import { readRuntimeEnv, spawnSubAgent, type TaskRunner } from "@dusk/runtime-orchestrator";
 import { claudeCodeAvailable, claudeCodeModelClient } from "@dusk/runtime-verifier";
 import { withTransportRetry } from "@dusk/runtime-benchmark";
+import { intentsDir, testPyramidSuffixes, type DuskError } from "@dusk/core-schema";
+
+import { loadConfig } from "./project.js";
 
 /**
  * `dusk author` (Phase-4 CLI surface) — the direct-invocation mirror of the
@@ -18,6 +21,8 @@ export const AUTHOR_HELP = `dusk author <request>
   practice → drafting → commit) and print the dialog id + first question.
   dusk author --continue <dialog_id> <response>   advance the dialog one turn
   dusk author --finalize <dialog_id>              atomically commit the drafted intents
+  Nothing is written under .ia/intents until --finalize succeeds.
+  Test layers: one pick covers every drafted intent, e.g. "unit and integration, except api/health".
   Example: dusk author "add cursor encoding for paginated lists"
   Example: dusk author --continue dlg_20260610120000001 "yes that framing is correct"
   Example: dusk author --finalize dlg_20260610120000001
@@ -43,20 +48,31 @@ export function buildAmbientRuntime(root: string, clock: { now: () => number }):
     // failure) is a null observation, not content — retry it once rather than
     // failing the whole dialog turn. (A deterministic error_max_turns is now
     // classified non-transport per D.33, so it is surfaced, not cold-retried.)
-    const completion = await withTransportRetry(() => modelClient.complete({ system: call.prompt, user: "Proceed.", temperature: 0 }));
+    // The prompt travels on stdin (`user`): `system` is a command-line argument,
+    // which the OS caps at 128 KiB — a multi-intent dialog outgrows that.
+    const completion = await withTransportRetry(() => modelClient.complete({ system: "", user: call.prompt, temperature: 0 }));
     return { output: completion.text, model: "claude-sonnet-4-6", promptTokens: completion.usage.promptTokens, completionTokens: completion.usage.completionTokens, costUsd: completion.usage.costUsd ?? 0, latencyMs: 0 };
   };
   const sessionId = `cli_author_${clock.now()}`;
+  const config = loadConfig(root);
+  const project = { intentsDir: intentsDir(config), pyramidSuffixes: testPyramidSuffixes(config) };
   return createAuthorRuntime({
     rootDir: root,
     clock,
+    ...project,
     generator: makeModelAuthorGenerator({
       rootDir: root,
       sessionId,
+      ...project,
       spawn: (params) => spawnSubAgent(params, { rootDir: root, env: readRuntimeEnv(), clock, taskRunner }),
     }),
   });
 }
+
+const failure = (error: DuskError): AuthorCliResult => ({
+  ok: false,
+  text: `author: ${error.kind} — ${error.message}\n${error.recovery_hint ? `  hint: ${error.recovery_hint}\n` : ""}`,
+});
 
 export async function runAuthorCli(root: string, rest: string[], opts: AuthorCliOptions = {}): Promise<AuthorCliResult> {
   if (rest.length === 0) return { ok: false, text: AUTHOR_HELP };
@@ -71,9 +87,9 @@ export async function runAuthorCli(root: string, rest: string[], opts: AuthorCli
     const [, dialogId, ...responseParts] = rest;
     if (!dialogId || responseParts.length === 0) return { ok: false, text: `usage: dusk author --continue <dialog_id> <response>\n${AUTHOR_HELP}` };
     const result = await runtime.continue({ dialog_id: dialogId, response: responseParts.join(" ") });
-    if (!result.success) return { ok: false, text: `author: ${result.error.kind} — ${result.error.message}\n` };
+    if (!result.success) return failure(result.error);
     if ("finalize_ready" in result.value) {
-      return { ok: true, text: `dialog ${dialogId} is finalize-ready — run: dusk author --finalize ${dialogId}\n` };
+      return { ok: true, text: `[stage ${result.value.stage}] finalize-ready. ${result.value.message}\n` };
     }
     return { ok: true, text: `[stage ${result.value.stage}] ${result.value.next_question}\n` };
   }
@@ -82,13 +98,13 @@ export async function runAuthorCli(root: string, rest: string[], opts: AuthorCli
     const dialogId = rest[1];
     if (!dialogId) return { ok: false, text: `usage: dusk author --finalize <dialog_id>\n${AUTHOR_HELP}` };
     const result = await runtime.finalize({ dialog_id: dialogId });
-    if (!result.success) return { ok: false, text: `author: ${result.error.kind} — ${result.error.message}\n` };
-    return { ok: true, text: `created intents:\n${result.value.intents_created.map((p) => `  ${p}\n`).join("")}` };
+    if (!result.success) return failure(result.error);
+    return { ok: true, text: `${result.value.message}\n` };
   }
 
   const request = rest.filter((a) => !a.startsWith("--")).join(" ");
   if (!request) return { ok: false, text: AUTHOR_HELP };
   const result = await runtime.start({ request });
-  if (!result.success) return { ok: false, text: `author: ${result.error.kind} — ${result.error.message}\n` };
+  if (!result.success) return failure(result.error);
   return { ok: true, text: `dialog ${result.value.dialog_id} opened at stage ${result.value.stage}\n[stage ${result.value.stage}] ${result.value.next_question}\n` };
 }
