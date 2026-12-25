@@ -17,7 +17,7 @@ const lastSegment = (intentPath: string): string => intentPath.split("/").at(-1)
 /** Humanize a path segment: "cursor-encode" → "cursor encode". */
 const humanize = (segment: string): string => segment.replace(/-/g, " ");
 
-function nearestExistingAncestor(ref: string, index: DerivedIndex): string | null {
+export function nearestExistingAncestor(ref: string, index: DerivedIndex): string | null {
   for (let parent = pathParent(ref); parent.length > 0; parent = pathParent(parent)) {
     if (index.intents.has(parent)) return parent;
   }

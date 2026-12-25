@@ -6,7 +6,7 @@ import {
   ok,
   type ImplementCheckpoint,
   type RuntimeResult,
-  type SupportOverlapWarning,
+  type DecomposerWarning,
   type BeadDag,
 } from "@dusk/core-schema";
 import { newResumeToken, writeCheckpoint } from "@dusk/runtime-implement-checkpoint";
@@ -18,7 +18,7 @@ import { walkRelatesTo } from "./walk.js";
 /**
  * Step-1+2 entry point. Identifies directly-touched intents, walks the typed
  * graph, escalates an unresolved reference to a checkpoint pause (P3-T5), refuses
- * `conflicts` / focal-overlap pairs (P3-T2/T4), and otherwise issues the bead DAG
+ * `conflicts` pairs (P3-T2), and otherwise issues the bead DAG
  * (P3-T3). All conflict detection precedes any worktree creation (the DAG is the
  * Step-2 output; Step 3 only runs on success).
  */
@@ -38,7 +38,7 @@ export type DecomposeInput = {
 
 export type DecomposeOutput = {
   dag: BeadDag;
-  warnings: SupportOverlapWarning[];
+  warnings: DecomposerWarning[];
   beadForIntent: Record<string, string>;
   seeds: string[];
   activeIntents: string[];
@@ -125,14 +125,13 @@ export function decompose(input: DecomposeInput): RuntimeResult<DecomposeOutput>
     );
   }
 
-  // 5.2 — bead DAG (file-overlap + claim-overlap precondition). May hard-refuse.
-  const dag = buildBeadDag(walk, input.index, input.clock, input.beadIdSeqStart ?? 1);
-  if (!dag.success) return dag;
+  // 5.2 — bead DAG: typed, file-overlap and unpredicted-impact edges.
+  const { dag, warnings, beadForIntent } = buildBeadDag(walk, input.index, input.clock, input.beadIdSeqStart ?? 1);
 
   return ok({
-    dag: dag.value.dag,
-    warnings: dag.value.warnings,
-    beadForIntent: dag.value.beadForIntent,
+    dag,
+    warnings,
+    beadForIntent,
     seeds,
     activeIntents: walk.activeIntents,
   });

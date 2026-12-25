@@ -2,13 +2,19 @@
  * The bead DAG (RFC §6.2; design D2). Produced by the Decomposer (Step 2),
  * consumed by the worktree orchestrator (Step 3, parallel/serial decision) and
  * the merge step (Step 8, topological rebase order). Pinned in the leaf so those
- * packages share one definition without a cycle. Edges combine three orthogonal
- * sources (typed `relates_to` + file-overlap serialization + claim-overlap
- * precondition); claim-overlap conflicts abort before the DAG is issued, so only
- * the first two edge sources appear on a successfully-built DAG.
+ * packages share one definition without a cycle. Two
+ * intents linked by `conflicts` abort the run before a DAG is issued, so no edge
+ * ever stands for a conflict.
  */
 
-export const BEAD_EDGE_SOURCES = ["typed-relates-to", "file-overlap"] as const;
+export const BEAD_EDGE_SOURCES = [
+  /** A `relates_to`, path-parent, or test-pyramid relation. */
+  "typed-relates-to",
+  /** Both beads have claims in the same file. */
+  "file-overlap",
+  /** Some bead has no claims yet, so which files it will write is unknown: run in sequence. */
+  "unpredicted-impact",
+] as const;
 export type BeadEdgeSource = (typeof BEAD_EDGE_SOURCES)[number];
 
 /** A directed edge `from → to` meaning `from` depends on / serializes after `to`. */
@@ -40,3 +46,12 @@ export type SupportOverlapWarning = {
   file: string;
   message: string;
 };
+
+/** A `relates_to` cycle: the named edge was dropped so the beads could be ordered. */
+export type RelatesToCycleWarning = {
+  kind: "relates_to_cycle";
+  beads: [string, string];
+  message: string;
+};
+
+export type DecomposerWarning = SupportOverlapWarning | RelatesToCycleWarning;
