@@ -19,6 +19,7 @@ export const DUSK_ERROR_KINDS = [
   "bead_intent_revision_needed",
   "bead_frozen",
   "bead_aborted",
+  "implement_cancelled",
   "cancellation_already_committed",
   // Author (Phase 4)
   "author_dialog_id_unknown",

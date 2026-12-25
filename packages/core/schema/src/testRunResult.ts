@@ -31,6 +31,8 @@ export const DuskTestCaseSchema = z
     // is never coerced to `failed` — kills the `status!=="passed" ⇒ fail` smell).
     outcome: DuskTestOutcomeSchema,
     duration_ms: z.number().min(0).default(0),
+    /** The failure message, for a `failed` case — fed back to the Engineer verbatim (truncated). */
+    message: z.string().optional(),
   })
   .strict();
 export type DuskTestCase = z.infer<typeof DuskTestCaseSchema>;

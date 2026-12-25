@@ -2,3 +2,4 @@
 export * from "./plan.js";
 export * from "./worktree.js";
 export * from "./cleanup.js";
+export * from "./workspace.js";

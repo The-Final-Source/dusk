@@ -281,3 +281,88 @@ describe("file-scope test claims cover all aspects (P5 regression)", () => {
     expect(result.value.invokedFiles).toEqual([]);
   });
 });
+
+describe("Stage 2 tells the Engineer what failed, and records what ran", () => {
+  const oneClaim = () => indexWith([testRec(TEST_FILE, 5, TEST_INTENT, ["covers-a"])], [testIntent(TEST_INTENT, ["covers-a"])]);
+
+  test("a failing run carries each failing case's message and is marked as an execution failure", async () => {
+    const executions: unknown[] = [];
+    const result = await runTestRunner({
+      ...deps(oneClaim(), makeSpawn([verdict("accept")]), () => ({
+        stdout: JSON.stringify({
+          schema_version: 1,
+          passed: 1,
+          failed: 1,
+          not_run: 0,
+          completed: true,
+          cases: [
+            { name: "stores once", outcome: "passed", duration_ms: 1 },
+            { name: "replays the key", outcome: "failed", duration_ms: 1, message: "AssertionError: expected 2 to be 1" },
+          ],
+        }),
+        exitCode: 1,
+        timedOut: false,
+        command: "vitest run x",
+      })),
+      onExecution: (e) => {
+        executions.push(e);
+        return "tr_exec";
+      },
+    });
+    if (!result.success || result.value.kind !== "reenter_step4") throw new Error("expected reenter_step4");
+    expect(result.value.rejected[0].rationale).toContain("replays the key");
+    expect(result.value.rejected[0].rationale).toContain("expected 2 to be 1");
+    expect(result.value.rejected[0].rationale).not.toContain("stores once");
+    expect(result.value.rejected[0].stage).toBe("execution"); // never livelock evidence
+    expect(executions).toMatchObject([{ command: "vitest run x", passed: 1, failed: 1 }]);
+  });
+
+  test("a pass carries the execution's trace id", async () => {
+    const result = await runTestRunner({
+      ...deps(oneClaim(), makeSpawn([verdict("accept")]), () => makeDuskTestCapture([{ file: TEST_FILE, title: "t", status: "passed", duration: 1 }])),
+      onExecution: () => "tr_exec",
+    });
+    if (!result.success || result.value.kind !== "verdict") throw new Error("expected a verdict");
+    expect(result.value.executionTraceId).toBe("tr_exec");
+  });
+
+  test("a project that cannot be prepared for a content reason goes back to the Engineer", async () => {
+    const result = await runTestRunner(deps(oneClaim(), makeSpawn([verdict("accept")]), () => ({ stdout: "", exitCode: 1, timedOut: false, setupFailure: "No matching version found for pgg@^1" })));
+    if (!result.success || result.value.kind !== "reenter_step4") throw new Error("expected reenter_step4");
+    expect(result.value.rejected[0].rationale).toContain("No matching version found for pgg@^1");
+  });
+});
+
+describe("Stage 1 judges a test body once, and blames only what failed", () => {
+  const twoMarkers = () =>
+    indexWith([testRec(TEST_FILE, 5, TEST_INTENT, ["covers-a"]), testRec(TEST_FILE, 20, TEST_INTENT, ["covers-b"])], [testIntent(TEST_INTENT, ["covers-a", "covers-b"])]);
+  const rejectB: Verdict = {
+    intent_path: TEST_INTENT,
+    decision: "reject",
+    per_triple: [
+      { triple_id: "covers-a", focal_verdict: "pass", support_quality: "ok", polarity: "positive", evidence: { support_claims: [] }, rationale: "ok" },
+      { triple_id: "covers-b", focal_verdict: "fail", support_quality: "ok", polarity: "positive", evidence: { support_claims: [] }, rationale: "[object] never asserted" },
+    ],
+    aggregate_rationale: "one unverified",
+  };
+
+  test("two markers in one file cost one pre-pass; only the failing triple is rejected", async () => {
+    // A second spawn would receive `undefined` and surface as no_verdict.
+    const result = await runTestRunner(deps(twoMarkers(), makeSpawn([rejectB]), () => makeDuskTestCapture([])));
+    if (!result.success || result.value.kind !== "reenter_step4") throw new Error("expected reenter_step4");
+    expect(result.value.rejected).toEqual([{ test_intent_path: TEST_INTENT, triple_id: "covers-b", rationale: "[object] never asserted", stage: "prepass" }]);
+  });
+
+  test("a triple the operator accepted as-is no longer blocks, and the test still has to run", async () => {
+    const ran: string[][] = [];
+    const result = await runTestRunner({
+      ...deps(twoMarkers(), makeSpawn([rejectB]), (files) => {
+        ran.push(files);
+        return makeDuskTestCapture([{ file: TEST_FILE, title: "t", status: "passed", duration: 1 }]);
+      }),
+      bypassedTriples: ["covers-b"],
+    });
+    expect(result.success && result.value.kind).toBe("verdict");
+    expect(ran).toEqual([[TEST_FILE]]);
+  });
+});

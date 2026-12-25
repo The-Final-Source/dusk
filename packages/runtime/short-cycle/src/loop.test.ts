@@ -260,3 +260,81 @@ describe("6.8 — Verifier spawn payload carries no iteration-specific content",
     for (const p of verifierPrompts) expect(p).not.toContain("SECRET-DIAGNOSIS");
   });
 });
+
+describe("re-entry — the Engineer learns why it is back, and correct work is not redone", () => {
+  const BEAD = "bd_20260610000000001";
+  const recorder = (verdictFor: (n: number, intentPath?: string) => Verdict, output: (n: number) => string = () => "drafted") => {
+    const engineerInputs: string[] = [];
+    let verifies = 0;
+    const spawn: BoundSpawn = async (params) => {
+      const trace = { schema_version: 1, trace_id: `tr_${params.role}_${verifies}`, role: params.role, invocation_site: "short-cycle", model: "stub", prompt_tokens: 0, completion_tokens: 0, latency_ms: 0, cost_usd: 0 } as SubAgentTrace;
+      if (params.role === "engineer") engineerInputs.push(params.input);
+      if (params.role === "verifier") return ok({ trace, assembledPrompt: "p", verdict: verdictFor(++verifies, params.intentPath) });
+      return ok({ trace, assembledPrompt: "p", output: output(engineerInputs.length) });
+    };
+    return { stub: { spawn, verifierSpawns: () => verifies }, engineerInputs };
+  };
+
+  test("a rejection reaches the next draft with the Verifier's reason, not just a triple id", async () => {
+    const { stub, engineerInputs } = recorder((n) => (n === 1 ? { ...fail("t1"), per_triple: [{ ...fail("t1").per_triple[0], rationale: "the insert is not awaited" }] } : pass()));
+    await runShortCycle(baseDeps(stub));
+    expect(engineerInputs[1]).toContain("t1: the insert is not awaited");
+  });
+
+  test("initialFeedback reaches the first draft; verifyFirst skips it", async () => {
+    const withFeedback = recorder(() => pass());
+    await runShortCycle(baseDeps(withFeedback.stub, { initialFeedback: "expected 2 to be 1" }));
+    expect(withFeedback.engineerInputs[0]).toContain("expected 2 to be 1");
+
+    const verifyOnly = recorder(() => pass());
+    const r = await runShortCycle(baseDeps(verifyOnly.stub, { verifyFirst: true }));
+    expect(verifyOnly.engineerInputs).toEqual([]);
+    expect(r.success && r.value.kind).toBe("converged");
+  });
+
+  test("a regressed intent in the active set must pass too", async () => {
+    const { stub, engineerInputs } = recorder((n, intent) => (intent === "api/regressed" && n === 2 ? { ...fail("r1"), intent_path: "api/regressed" } : pass()));
+    const r = await runShortCycle(baseDeps(stub, { additionalIntentPaths: ["api/regressed"] }));
+    expect(r.success && r.value.kind).toBe("converged");
+    expect(engineerInputs).toHaveLength(2);
+    expect(engineerInputs[1]).toContain("api/regressed[r1]");
+  });
+
+  test("a waived triple's reject does not block convergence; another triple's does", async () => {
+    const waived = await runShortCycle(baseDeps(recorder(() => fail("t1")).stub, { waivedTriples: ["t1"] }));
+    expect(waived.success && waived.value.kind).toBe("converged");
+    const other = await runShortCycle(baseDeps(recorder(() => fail("t2")).stub, { waivedTriples: ["t1"], perEntryMax: 2 }));
+    expect(other.success && other.value.kind).toBe("per_entry_exhausted");
+  });
+
+  test("onVerdict sees the Engineer's reported approach and can end the cycle with a livelock report", async () => {
+    const seen: Array<string | null> = [];
+    const report = { bead_id: BEAD } as never;
+    const r = await runShortCycle(
+      baseDeps(recorder(() => fail("t1"), (n) => `Changed the spy.\nApproach: spy-order-${n}`).stub, {
+        onVerdict: (o) => {
+          seen.push(o.approach);
+          return seen.length === 3 ? report : null;
+        },
+      }),
+    );
+    expect(seen).toEqual(["spy-order-1", "spy-order-2", "spy-order-3"]);
+    expect(r.success && r.value.kind).toBe("livelock");
+  });
+
+  test("a dead engineer call pauses on the infrastructure axis and costs no iteration", async () => {
+    const spawn: BoundSpawn = async () => err(duskError("task_tool_call_failed", "transport died twice", { recoverable: true }));
+    const r = await runShortCycle(baseDeps({ spawn, verifierSpawns: () => 0 }, { lifetimeStart: 4 }));
+    if (!r.success || r.value.kind !== "no_verdict") throw new Error("expected no_verdict");
+    expect(r.value).toMatchObject({ failedRole: "engineer", lifetimeIters: 4 });
+  });
+
+  test("bead memory keeps the last three signals verbatim and folds older ones by approach", async () => {
+    await runShortCycle(baseDeps(recorder((n) => (n === 6 ? pass() : { ...fail("t1"), per_triple: [{ ...fail("t1").per_triple[0], rationale: `[predicate] attempt ${n}` }] }), (n) => `Approach: ${n < 3 ? "mock" : "real-db"}`).stub));
+    const memory = materializeMemory({ rootDir: repo.dir, scope: "bead", role: "engineer", ids: { beadId: BEAD } }).rendering;
+    expect(memory).toContain("attempt 5");
+    expect(memory).toContain("Slot: predicate");
+    expect(memory).toMatch(/## Approaches tried \(impl\)\n- \[iter 1-2\] mock/);
+    expect(memory).not.toContain("attempt 1.");
+  });
+});

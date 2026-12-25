@@ -18,15 +18,17 @@ export type LongCycleDeps = {
   beadId: string;
   sessionId: string;
   universe: Tuple[];
+  /** The bead's checkout, passed to every Verifier spawn. */
+  workspaceDir?: string;
   roundCount?: number;
-  /** Deterministic shuffle override (tests inject identity); default is identity. */
+  /** Shuffle override (tests inject identity); the default is a uniform random shuffle (§6.5 "sample one random"). */
   shuffle?: (tuples: Tuple[]) => Tuple[];
   verifierInputFor: (tuple: Tuple) => string;
 };
 
 export type LongCycleOutcome =
   | { kind: "clean"; sampledVerdicts: number }
-  | { kind: "confirmed_reject"; regressedIntent: string; confirmationTraceId: string; sampledVerdicts: number }
+  | { kind: "confirmed_reject"; regressedIntent: string; rationale: string; confirmationTraceId: string; sampledVerdicts: number }
   // App. D.34 (gap #6 / R6/R7/D8): a long-cycle Verifier leg returned no usable
   // verdict (empty/degraded). It is INFRASTRUCTURE — NEVER counted as a confirming
   // reject, NEVER as a flaky-dismiss ("no_verdict ≠ accept"), NEVER the former
@@ -49,20 +51,36 @@ async function verifierVerdict(spawn: BoundSpawn, params: Parameters<BoundSpawn>
   return ok({ verdict, traceId: r.value.trace.trace_id });
 }
 
+function randomShuffle<T>(items: T[]): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/** The Verifier's stated reasons for a reject — what the Engineer must act on. */
+const rejectRationale = (verdict: Verdict): string => {
+  const failing = verdict.per_triple.filter((t) => t.focal_verdict === "fail");
+  return failing.length > 0 ? failing.map((t) => `${t.triple_id}: ${t.rationale}`).join("; ") : verdict.aggregate_rationale;
+};
+
 export async function runLongCycle(deps: LongCycleDeps): Promise<RuntimeResult<LongCycleOutcome>> {
   const roundCount = deps.roundCount ?? DEFAULT_ROUND_COUNT;
-  const shuffle = deps.shuffle ?? ((t: Tuple[]) => t);
+  const shuffle = deps.shuffle ?? randomShuffle;
   const sampled = shuffle([...deps.universe]).slice(0, roundCount); // early stop when universe < roundCount
 
   let confirmationFired = false;
   let sampledVerdicts = 0;
-  let subsequentRejectIntent: string | null = null;
+  let subsequentReject: { intent: string; rationale: string } | null = null;
 
   for (const tuple of sampled) {
     const original = await verifierVerdict(deps.spawn, {
       role: "verifier",
       beadId: deps.beadId,
       sessionId: deps.sessionId,
+      workspaceDir: deps.workspaceDir,
       input: deps.verifierInputFor(tuple),
       invocationSite: "long-cycle",
       intentPath: tuple.intent_path,
@@ -77,7 +95,7 @@ export async function runLongCycle(deps: LongCycleDeps): Promise<RuntimeResult<L
     if (confirmationFired) {
       // Subsequent reject in the same round set: NO confirmation pass; recorded
       // directly for the round set's aggregation.
-      subsequentRejectIntent = tuple.intent_path;
+      subsequentReject = { intent: tuple.intent_path, rationale: rejectRationale(original.value.verdict) };
       continue;
     }
 
@@ -91,6 +109,7 @@ export async function runLongCycle(deps: LongCycleDeps): Promise<RuntimeResult<L
         role: "verifier",
         beadId: deps.beadId,
         sessionId: deps.sessionId,
+        workspaceDir: deps.workspaceDir,
         input: deps.verifierInputFor(tuple),
         invocationSite: "long-cycle",
         intentPath: tuple.intent_path,
@@ -115,13 +134,13 @@ export async function runLongCycle(deps: LongCycleDeps): Promise<RuntimeResult<L
 
     const confirmingRejects = confirmations.filter((v) => v.decision === "reject").length;
     if (confirmingRejects >= 1) {
-      return ok({ kind: "confirmed_reject", regressedIntent: tuple.intent_path, confirmationTraceId, sampledVerdicts });
+      return ok({ kind: "confirmed_reject", regressedIntent: tuple.intent_path, rationale: rejectRationale(original.value.verdict), confirmationTraceId, sampledVerdicts });
     }
     // Both overrode to accept → flaky_verdict_dismissed; continue sampling.
   }
 
-  if (subsequentRejectIntent) {
-    return ok({ kind: "confirmed_reject", regressedIntent: subsequentRejectIntent, confirmationTraceId: "", sampledVerdicts });
+  if (subsequentReject) {
+    return ok({ kind: "confirmed_reject", regressedIntent: subsequentReject.intent, rationale: subsequentReject.rationale, confirmationTraceId: "", sampledVerdicts });
   }
   return ok({ kind: "clean", sampledVerdicts });
 }

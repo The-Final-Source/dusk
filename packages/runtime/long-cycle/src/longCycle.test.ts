@@ -74,7 +74,7 @@ const accept = (intentPath: string): Verdict => ({ intent_path: intentPath, deci
 const reject = (intentPath: string): Verdict => ({ intent_path: intentPath, decision: "reject", per_triple: [], aggregate_rationale: "regressed" });
 
 const tuples = (n: number): Tuple[] => Array.from({ length: n }, (_, k) => ({ intent_path: `api/u${k}`, claimant: `f${k}.ts` }));
-const base = (stub: Stub, universe: Tuple[]) => ({ spawn: stub.spawn, beadId: "bd_1", sessionId: "s1", universe, verifierInputFor: (t: Tuple) => `verify ${t.intent_path}` });
+const base = (stub: Stub, universe: Tuple[]) => ({ spawn: stub.spawn, beadId: "bd_1", sessionId: "s1", universe, shuffle: (t: Tuple[]) => t, verifierInputFor: (t: Tuple) => `verify ${t.intent_path}` });
 
 describe("8.2 — N=10 shuffle sharding + early stop (P3-T13)", () => {
   test("≥10-tuple universe samples exactly 10 verdicts and is clean", async () => {

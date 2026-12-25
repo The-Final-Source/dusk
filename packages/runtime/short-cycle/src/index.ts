@@ -2,3 +2,5 @@
 export * from "./stuckness.js";
 export * from "./budgets.js";
 export * from "./loop.js";
+export * from "./beadMemory.js";
+export * from "./slotFocus.js";

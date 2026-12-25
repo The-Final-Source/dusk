@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
-
 import {
   isDuskError,
   ok,
@@ -7,10 +5,14 @@ import {
   type NoVerdictReason,
   type RuntimeResult,
   type SpawnOutcome,
+  type SubAgentTrace,
+  type TestVerifierLivelockReport,
   type Verdict,
 } from "@dusk/core-schema";
-import { emptyBeadMemory, memoryFilePath, parseBeadMemory, serializeBeadMemory, writeBackMemory } from "@dusk/runtime-memory";
+import type { ApproachChannel } from "@dusk/runtime-memory";
 
+import { readDiagnosis, recordIterationMemory, writeDiagnosisMemory } from "./beadMemory.js";
+import { approachLabelOf } from "./slotFocus.js";
 import { stucknessFiredAt } from "./stuckness.js";
 
 /**
@@ -36,16 +38,46 @@ export type LowConfidenceSupport = { intent_path: string; triple_id: string; rat
 
 export type GateResult = { blocked: boolean; rejection?: string };
 
+export type VerdictObservation = { lifetimeIter: number; approach: string | null; verdict: Verdict };
+
 export type ShortCycleDeps = {
   spawn: BoundSpawn;
   beadId: string;
   sessionId: string;
   rootDir: string;
   intentPath: string;
+  /**
+   * Further intents in the bead's active set (RFC §6.5 step 3: a confirmed
+   * regression re-enters Step 4 "with the regressed intent added to the active
+   * set"). Each is verified fresh per iteration; ALL must pass to converge.
+   */
+  additionalIntentPaths?: string[];
   perEntryMax: number;
   lifetimeMax: number;
   /** Lifetime iterations already consumed in prior Step-4 entries (carried across). */
   lifetimeStart?: number;
+  /**
+   * Why Step 4 is being re-entered (a failing test's output, a confirmed
+   * regression, a failed project check). Without it a re-entered Engineer sees a
+   * task it already finished, changes nothing, and the bead spins.
+   */
+  initialFeedback?: string | null;
+  /**
+   * Skip the first Engineer draft and go straight to verification — the re-entry
+   * after a `no_verdict`, where the draft is fine and only the instrument failed.
+   */
+  verifyFirst?: boolean;
+  /** The bead's checkout, passed to every spawn. */
+  workspaceDir?: string;
+  /** Triples of the primary intent the operator accepted as-is (livelock resolution); a reject of these does not block. */
+  waivedTriples?: string[];
+  /** Which bead-memory channel approaches land in (test beads author tests, others implement). */
+  approachChannel?: ApproachChannel;
+  /**
+   * Observe each verdict on the primary intent. Returning a report ends the cycle:
+   * a Test-Verifier livelock is detected here, where the test bead iterates.
+   */
+  onVerdict?: (observation: VerdictObservation) => TestVerifierLivelockReport | null;
   /** Build the Engineer draft input from the latest feedback (re-draft signal). */
   engineerInput: (feedback: string | null) => string;
   /** CONSTANT Verifier input — identical across iterations (no-leak invariant). */
@@ -64,29 +96,26 @@ export type ShortCycleDeps = {
 };
 
 export type ShortCycleOutcome =
-  | { kind: "converged"; verdict: Verdict; perEntryIters: number; lifetimeIters: number; lowConfidenceSupports: LowConfidenceSupport[]; diagnosisWrites: number }
+  | { kind: "converged"; verdict: Verdict; verifierTrace: SubAgentTrace; tickTraceId: string; perEntryIters: number; lifetimeIters: number; lowConfidenceSupports: LowConfidenceSupport[]; diagnosisWrites: number; approach: string | null }
+  | { kind: "livelock"; report: TestVerifierLivelockReport; perEntryIters: number; lifetimeIters: number }
   | { kind: "per_entry_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisWrites: number }
   | { kind: "escalated_iter15"; diagnosis: string; perEntryIters: number; lifetimeIters: number }
   // App. D.34 (gap #2 / R6/R10): the Verifier returned no usable verdict
   // (empty/degraded) — INFRASTRUCTURE, routed to the finite no_verdict recovery
   // axis. NEVER a content reject, NEVER a terminal recoverable:false downgrade.
-  | { kind: "no_verdict"; reason: NoVerdictReason; perEntryIters: number; lifetimeIters: number }
+  | { kind: "no_verdict"; reason: NoVerdictReason; failedRole: "engineer" | "verifier"; perEntryIters: number; lifetimeIters: number }
   | { kind: "budget_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisHistory: string[] };
 
-function defaultWriteDiagnosis(rootDir: string, beadId: string, text: string): void {
-  for (const role of ["engineer", "bead-orchestrator"]) {
-    const path = memoryFilePath(rootDir, "bead", role, { beadId });
-    const memory = path && existsSync(path) ? parseBeadMemory(readFileSync(path, "utf8")) : emptyBeadMemory(beadId, role);
-    memory.current_diagnosis = text;
-    writeBackMemory({ rootDir, scope: "bead", role, content: serializeBeadMemory(memory), ids: { beadId } });
-  }
-}
+/** A verdict-channel error the Engineer can fix by editing files — content feedback, never infrastructure. */
+const CONTENT_ERROR_KINDS = new Set<string>(["test_intent_no_test_marker"]);
+/** Verdict-channel errors that mean the instrument failed to answer (RFC App. D.34). */
+const INFRA_ERROR_KINDS = new Set<string>(["infrastructure_no_verdict", "verifier_model_call_failed"]);
 
-export function readDiagnosis(rootDir: string, beadId: string): string {
-  const path = memoryFilePath(rootDir, "bead", "bead-orchestrator", { beadId });
-  if (!path || !existsSync(path)) return "";
-  return parseBeadMemory(readFileSync(path, "utf8")).current_diagnosis;
-}
+type FailingTriple = { key: string; rationale: string };
+
+/** The structured feedback a rejected draft gets: every failing triple WITH the Verifier's reason (RFC §6.4 step 2g). */
+export const renderRejection = (failing: FailingTriple[]): string =>
+  ["the Verifier rejected these claims:", ...failing.map((f) => `- ${f.key}: ${f.rationale.trim() || "(no rationale given)"}`)].join("\n");
 
 /** 1–2 sentence summary of what the Engineer changed this iteration (v9 App. A.6; P5-T1). */
 function engineerChangeSummary(output: string | undefined): string {
@@ -122,7 +151,8 @@ function verdictDelta(
 export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult<ShortCycleOutcome>> {
   let perEntryIter = 0;
   let lifetimeIter = deps.lifetimeStart ?? 0;
-  let feedback: string | null = null;
+  let feedback: string | null = deps.initialFeedback ?? null;
+  const activeIntents = [...new Set([deps.intentPath, ...(deps.additionalIntentPaths ?? [])])];
   let diagnosisWrites = 0;
   let diagnosisWrittenThisEntry = false;
   const failingSets: string[][] = [];
@@ -130,77 +160,143 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
   // v9 stuck-bead debugging state (P5-T1): per-triple status history for verdict deltas.
   const everFailed = new Set<string>();
   const everPassed = new Set<string>();
+  let approach: string | null = null;
+  const waived = new Set(deps.waivedTriples ?? []);
   let priorStatus: Map<string, "pass" | "fail"> | null = null;
   const writeDiag = (text: string): void =>
-    deps.writeDiagnosis ? deps.writeDiagnosis(text) : defaultWriteDiagnosis(deps.rootDir, deps.beadId, text);
+    deps.writeDiagnosis ? deps.writeDiagnosis(text) : writeDiagnosisMemory(deps.rootDir, deps.beadId, text);
+
+  const budgetOutcome = (): ShortCycleOutcome | null => {
+    if (lifetimeIter >= deps.lifetimeMax) return { kind: "budget_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisHistory };
+    if (perEntryIter >= deps.perEntryMax) return { kind: "per_entry_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisWrites };
+    return null;
+  };
 
   for (;;) {
     perEntryIter += 1;
     lifetimeIter += 1;
 
-    // 1. Engineer draft.
-    const engineer = await deps.spawn({
-      role: "engineer",
-      beadId: deps.beadId,
-      sessionId: deps.sessionId,
-      input: deps.engineerInput(feedback),
-      iterationNumber: perEntryIter,
-      invocationSite: "short-cycle",
-      intentPath: deps.intentPath,
-    });
-    if (!engineer.success) return engineer;
+    // 1. Engineer draft (skipped on a verify-first re-entry: the draft stands).
+    let engineerOutput: string | undefined = "(verification retried; no new draft)";
+    if (!(deps.verifyFirst && perEntryIter === 1)) {
+      const engineer = await deps.spawn({
+        role: "engineer",
+        beadId: deps.beadId,
+        sessionId: deps.sessionId,
+        workspaceDir: deps.workspaceDir,
+        input: deps.engineerInput(feedback),
+        iterationNumber: perEntryIter,
+        invocationSite: "short-cycle",
+        intentPath: deps.intentPath,
+      });
+      if (!engineer.success) {
+        // A dead model call is infrastructure (RFC App. D.34: transport escalates to
+        // the finite no_verdict axis) — it must pause resumably, not kill the run.
+        if (engineer.error.kind !== "task_tool_call_failed") return engineer;
+        return ok({ kind: "no_verdict", reason: "tool_infrastructure", failedRole: "engineer", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter - 1 });
+      }
+      engineerOutput = engineer.value.output;
+      approach = approachLabelOf(engineerOutput);
 
-    // 2. Gate. A blocked draft re-drafts WITHOUT spawning the Verifier (6.2).
-    const gate = deps.gate ? deps.gate(engineer.value) : { blocked: false };
-    if (gate.blocked) {
-      feedback = gate.rejection ?? "the mechanical gate rejected the draft";
-      if (lifetimeIter >= deps.lifetimeMax) return ok({ kind: "budget_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisHistory });
-      if (perEntryIter >= deps.perEntryMax) return ok({ kind: "per_entry_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisWrites });
+      // 2. Gate. A blocked draft re-drafts WITHOUT spawning the Verifier (6.2).
+      const gate = deps.gate ? deps.gate(engineer.value) : { blocked: false };
+      if (gate.blocked) {
+        feedback = gate.rejection ?? "the mechanical gate rejected the draft";
+        const bounded = budgetOutcome();
+        if (bounded) return ok(bounded);
+        continue;
+      }
+    }
+
+    // 3. Fresh Verifier per active intent (memory: none, CONSTANT input).
+    const verdicts: Array<{ intentPath: string; verdict: Verdict; trace: SubAgentTrace }> = [];
+    let contentError: string | null = null;
+    for (const intentPath of activeIntents) {
+      const isPrimary = intentPath === deps.intentPath;
+      const verifierSpawn = await deps.spawn({
+        role: "verifier",
+        beadId: deps.beadId,
+        sessionId: deps.sessionId,
+        workspaceDir: deps.workspaceDir,
+        input: isPrimary ? deps.verifierInput : `Evaluate the focal claims of ${intentPath}.`,
+        iterationNumber: perEntryIter,
+        invocationSite: "short-cycle",
+        intentPath,
+      });
+      if (!verifierSpawn.success) return verifierSpawn;
+      const verdict = verifierSpawn.value.verdict;
+      if (verdict && isDuskError(verdict) && CONTENT_ERROR_KINDS.has(verdict.kind)) {
+        contentError = verdict.message;
+        break;
+      }
+      if (verdict && isDuskError(verdict) && !INFRA_ERROR_KINDS.has(verdict.kind)) {
+        // A structural fault (unresolvable intent, bad config) — neither the draft
+        // nor the instrument can fix it by retrying. Surface it as itself.
+        return { success: false, error: verdict };
+      }
+      if (!verdict || isDuskError(verdict)) {
+        // App. D.34 (gap #2 / R6/R10): an empty/degraded verdict is INFRASTRUCTURE,
+        // not a content reject. Surface it on the no_verdict recovery axis — NEVER
+        // a terminal downgrade, and never a futile re-draft of correct code.
+        const reason: NoVerdictReason =
+          verdict && isDuskError(verdict) && typeof verdict.details?.no_verdict_reason === "string"
+            ? (verdict.details.no_verdict_reason as NoVerdictReason)
+            : "empty";
+        // A verify-only retry drafted nothing, so it consumes no content iteration.
+        const consumed = deps.verifyFirst && perEntryIter === 1 ? lifetimeIter - 1 : lifetimeIter;
+        return ok({ kind: "no_verdict", reason, failedRole: "verifier", perEntryIters: perEntryIter, lifetimeIters: consumed });
+      }
+      verdicts.push({ intentPath, verdict, trace: verifierSpawn.value.trace });
+    }
+    if (contentError !== null) {
+      feedback = contentError;
+      diagnosisHistory.push(contentError);
+      const bounded = budgetOutcome();
+      if (bounded) return ok(bounded);
       continue;
     }
 
-    // 3. Fresh Verifier (memory: none, CONSTANT input).
-    const verifierSpawn = await deps.spawn({
-      role: "verifier",
-      beadId: deps.beadId,
-      sessionId: deps.sessionId,
-      input: deps.verifierInput,
-      iterationNumber: perEntryIter,
-      invocationSite: "short-cycle",
-      intentPath: deps.intentPath,
+    // 4. Failing-triple set across the active set (non-primary keys are qualified).
+    const tripleKey = (intentPath: string, id: string): string => (intentPath === deps.intentPath ? id : `${intentPath}[${id}]`);
+    const allTriples = verdicts.flatMap(({ intentPath, verdict }) =>
+      verdict.per_triple.map((t) => ({ key: tripleKey(intentPath, t.triple_id), status: t.focal_verdict, rationale: t.rationale })),
+    );
+    // The intent's DECISION (already aggregated under its `compose` operator) is
+    // what converges — a failing triple under an accepted `compose: any` is not a
+    // rejection, and `compose: none` rejects precisely when nothing "fails".
+    const failingTriples: FailingTriple[] = verdicts.flatMap(({ intentPath, verdict }) => {
+      const failed = verdict.per_triple.filter((t) => t.focal_verdict === "fail");
+      if (verdict.decision === "accept") return [];
+      const rejected = failed.length > 0 ? failed : verdict.per_triple;
+      const blamed = intentPath === deps.intentPath ? rejected.filter((t) => !waived.has(t.triple_id)) : rejected;
+      if (rejected.length > 0 && blamed.length === 0) return []; // every reject is operator-waived
+      return blamed.length > 0
+        ? blamed.map((t) => ({ key: tripleKey(intentPath, t.triple_id), rationale: t.rationale }))
+        : [{ key: tripleKey(intentPath, "*"), rationale: verdict.aggregate_rationale }];
     });
-    if (!verifierSpawn.success) return verifierSpawn;
-    const verdict = verifierSpawn.value.verdict;
-    if (!verdict || isDuskError(verdict)) {
-      // App. D.34 (gap #2 / R6/R10): an empty/degraded verdict is INFRASTRUCTURE,
-      // not a content reject. Surface it on the no_verdict recovery axis — NEVER
-      // the former terminal `recoverable:false` downgrade, which both aborted the
-      // run and (on the confirmed live trigger) let a degraded verdict loop
-      // re-drafting correct code.
-      const reason: NoVerdictReason =
-        verdict && isDuskError(verdict) && typeof verdict.details?.no_verdict_reason === "string"
-          ? (verdict.details.no_verdict_reason as NoVerdictReason)
-          : "empty";
-      return ok({ kind: "no_verdict", reason, perEntryIters: perEntryIter, lifetimeIters: lifetimeIter });
-    }
-
-    // 4. Failing-triple set + low-confidence supports.
-    const failing = verdict.per_triple.filter((t) => t.focal_verdict === "fail").map((t) => t.triple_id);
+    const failing = failingTriples.map((t) => t.key);
     failingSets.push(failing);
     const converged = failing.length === 0; // 6.7: support_quality is NOT consulted here
 
     // v9 stuck-bead debugging (P5-T1): delta vs the prior iteration's verdict.
-    const tripleStatus = new Map<string, "pass" | "fail">(verdict.per_triple.map((t) => [t.triple_id, t.focal_verdict]));
+    const tripleStatus = new Map<string, "pass" | "fail">(allTriples.map((t) => [t.key, t.status]));
     const delta = verdictDelta(tripleStatus, priorStatus, everFailed, everPassed);
     for (const [id, status] of tripleStatus) (status === "fail" ? everFailed : everPassed).add(id);
     priorStatus = tripleStatus;
+
+    recordIterationMemory(deps.rootDir, deps.beadId, {
+      iter: lifetimeIter,
+      channel: deps.approachChannel ?? "impl",
+      approach: approach ?? "unlabelled",
+      verdicts,
+    });
 
     // 5. Stuckness / diagnosis (only while not converged).
     let fired = false;
     if (!converged) {
       fired = stucknessFiredAt(failingSets);
       if ((fired || perEntryIter === ITER_FALLBACK_DIAGNOSIS) && !diagnosisWrittenThisEntry) {
-        const text = deps.diagnosisText ? deps.diagnosisText(failing) : `Converging on failing triples: ${failing.join(", ")}. Reconsider the approach.`;
+        const text = deps.diagnosisText ? deps.diagnosisText(failing) : `Not converging. ${renderRejection(failingTriples)}\nReconsider the approach: name the structurally different ones not yet tried.`;
         writeDiag(text);
         diagnosisWrites += 1;
         diagnosisWrittenThisEntry = true;
@@ -225,18 +321,25 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
         stuckness_detector_state: { fired },
         failing_triple_set: failing,
         verdict_delta_from_prior: delta,
-        engineer_change_summary: engineerChangeSummary(engineer.value.output),
+        engineer_change_summary: engineerChangeSummary(engineerOutput),
       },
     });
     if (!orchestratorTick.success) return orchestratorTick;
 
     // 7. Converged → exit to Step 5.
     if (converged) {
-      const lowConfidenceSupports = verdict.per_triple
-        .filter((t) => t.support_quality === "low_confidence")
-        .map((t) => ({ intent_path: deps.intentPath, triple_id: t.triple_id, rationale: t.rationale }));
-      return ok({ kind: "converged", verdict, perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, lowConfidenceSupports, diagnosisWrites });
+      const lowConfidenceSupports = verdicts.flatMap(({ intentPath, verdict }) =>
+        verdict.per_triple
+          .filter((t) => t.support_quality === "low_confidence")
+          .map((t) => ({ intent_path: intentPath, triple_id: t.triple_id, rationale: t.rationale })),
+      );
+      const primary = verdicts[0];
+      return ok({ kind: "converged", verdict: primary.verdict, verifierTrace: primary.trace, tickTraceId: orchestratorTick.value.trace.trace_id, perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, lowConfidenceSupports, diagnosisWrites, approach });
     }
+
+    // A livelock preempts escalation and budgets: its report is strictly richer (design D7).
+    const livelock = deps.onVerdict?.({ lifetimeIter, approach, verdict: verdicts[0].verdict }) ?? null;
+    if (livelock) return ok({ kind: "livelock", report: livelock, perEntryIters: perEntryIter, lifetimeIters: lifetimeIter });
 
     // 8. Iter-15 early escalation (within a single entry).
     if (perEntryIter === ITER_EARLY_ESCALATION) {
@@ -244,10 +347,10 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
     }
 
     // 9. Budget checks (lifetime is the hard cap; checked before per-entry).
-    if (lifetimeIter >= deps.lifetimeMax) return ok({ kind: "budget_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisHistory });
-    if (perEntryIter >= deps.perEntryMax) return ok({ kind: "per_entry_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisWrites });
+    const bounded = budgetOutcome();
+    if (bounded) return ok(bounded);
 
     // 10. Re-draft on focal failure.
-    feedback = `focal_verdict: fail on ${failing.join(", ")}`;
+    feedback = renderRejection(failingTriples);
   }
 }

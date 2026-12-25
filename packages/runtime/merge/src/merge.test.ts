@@ -104,7 +104,54 @@ describe("11.4 — Conflict Resolver is spawned on a real rebase conflict (P3-T2
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.kind).toBe("merge_conflict_unresolvable");
-    expect(readFileSync(join(mg.repoDir, "src/x.ts"), "utf8")).toContain("TODO(dusk-conflict)");
+    const left = readFileSync(join(mg.repoDir, "src/x.ts"), "utf8");
+    expect(left).toContain("TODO(dusk-conflict)");
+    // Neither side's work is destroyed while it waits for a human.
+    expect(left).toContain("export const x = 1;");
+    expect(left).toContain("export const x = 2;");
+  });
+
+  test("only the overlapping hunk is decided: both sides' non-overlapping work survives", () => {
+    const body = (head: string, tail: string): string => `${head}\n${Array.from({ length: 12 }, (_, i) => `const pad${i} = ${i};`).join("\n")}\n${tail}\n`;
+    writeFileSync(join(mg.repoDir, "src/x.ts"), body("export const x = 0;", "export const tail = 0;"));
+    execFileSync("git", ["commit", "-qam", "chore: base"], { cwd: mg.repoDir });
+    execFileSync("git", ["push", "-q", "origin", "main"], { cwd: mg.repoDir });
+    const a = mg.createWorktree();
+    const b = mg.createWorktree();
+    const commitBody = (path: string, text: string): void => {
+      writeFileSync(join(path, "src/x.ts"), text);
+      execFileSync("git", ["commit", "-qam", "feat: x"], { cwd: path });
+    };
+    commitBody(a.path, body("// @intent api/x [a, b]\nexport const x = 1;", "export const tail = 0;"));
+    commitBody(b.path, body("// @intent api/x [a]\nexport const x = 2;", "export const tail = 99;"));
+
+    const result = runMerge({ repoDir: mg.repoDir, dag: dagOf(a.beadId, b.beadId) });
+    if (!result.success) throw new Error(result.error.message);
+    const merged = readFileSync(join(mg.repoDir, "src/x.ts"), "utf8");
+    expect(merged).toContain("export const x = 1;"); // the more-specific hunk
+    expect(merged).toContain("export const tail = 99;"); // the losing side's unrelated edit
+    expect(merged).not.toContain("<<<<<<<");
+    expect(result.value.resolvedConflicts).toMatchObject([{ file: "src/x.ts" }]); // surfaced, not silent
+  });
+
+  test("git refusing to merge over local changes is reported as such, with nothing touched", () => {
+    const a = mg.createWorktree();
+    commitDecorated(a.path, "// @intent api/x [a]", "export const x = 1;");
+    writeFileSync(join(mg.repoDir, "src/x.ts"), "export const x = 'local edit';\n");
+    const result = runMerge({ repoDir: mg.repoDir, dag: { nodes: [{ bead_id: a.beadId, intent_paths: [], predicted_files: [] }], edges: [] } });
+    if (result.success) throw new Error("expected a refusal");
+    expect(result.error.message).toContain("would be overwritten");
+    expect(readFileSync(join(mg.repoDir, "src/x.ts"), "utf8")).toContain("local edit");
+    expect(mg.listDuskBranches()).toContain(a.branch); // the bead's work is still there
+  });
+
+  test("keepWorktrees lands the commits but leaves the worktree for a paused bead", () => {
+    const a = mg.createWorktree();
+    commitDecorated(a.path, "// @intent api/x [a]", "export const x = 1;");
+    const result = runMerge({ repoDir: mg.repoDir, dag: { nodes: [{ bead_id: a.beadId, intent_paths: [], predicted_files: [] }], edges: [] }, keepWorktrees: [a.beadId] });
+    expect(result.success).toBe(true);
+    expect(readFileSync(join(mg.repoDir, "src/x.ts"), "utf8")).toContain("x = 1");
+    expect(mg.worktreePaths()).toHaveLength(1);
   });
 });
 

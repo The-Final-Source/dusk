@@ -1,5 +1,5 @@
 import type { DerivedIndex } from "@dusk/core-index";
-import { isDuskError, ok, readDuskTestResult, type BoundSpawn, type NoVerdictReason, type RuntimeResult, type TestVerdict } from "@dusk/core-schema";
+import { isDuskError, ok, readDuskTestResult, type BoundSpawn, type NoVerdictReason, type DuskTestRunResult, type RuntimeResult, type TestVerdict } from "@dusk/core-schema";
 
 import { coveredTriplesFor, discoverTestClaims, testFilesFor, type TestClaim } from "./discovery.js";
 import { assembleTestVerdict } from "./verdict.js";
@@ -7,7 +7,7 @@ import { runVitest, type VitestRunner } from "./vitest.js";
 
 /**
  * Step-6 two-stage test satisfaction (RFC §3.4; design D8; App. D.34). Stage 1: a
- * Verifier pre-pass evaluates each `@intent-test` body. Tests that fail the
+ * Verifier pre-pass evaluates each claimed test file's body. Tests that fail the
  * pre-pass are EXCLUDED from the scoped file list passed to the runner — they
  * never run, and the bead re-enters Step 4 to fix them. Stage 2: the surviving
  * files run under the project test command, whose output is read ONLY through
@@ -43,12 +43,25 @@ export type TestRunnerDeps = {
   /** Agentic bridge for raw output that did NOT yield Dusk's own result schema
    * (decision ①). When absent, schema-absent output resolves to `no_verdict`. */
   interpretTestOutput?: TestOutputInterpreter;
+  /** Triples the operator accepted as-is while resolving a livelock: a Stage-1 reject of these does not block. */
+  bypassedTriples?: string[];
+  /** Record a Stage-2 execution (a `test-runner` trace); returns its trace id. */
+  onExecution?: (execution: TestExecution) => string;
 };
 
-export type RejectedTest = { test_intent_path: string; triple_id: string; rationale: string };
+/** What Stage 2 actually ran — the facts behind the `Test-Verdict-id` trailer. */
+export type TestExecution = { command: string; passed: number; failed: number; durationMs: number };
+
+/**
+ * Which stage rejected: the Verifier's judgement of the test body (`prepass`), a
+ * real run (`execution`), or no locatable body (`marker`). Only `prepass`
+ * rejections are Test-Verifier livelock evidence (RFC §3.4.1).
+ */
+export type RejectionStage = "prepass" | "execution" | "marker";
+export type RejectedTest = { test_intent_path: string; triple_id: string; rationale: string; stage: RejectionStage };
 
 export type TestRunnerOutcome =
-  | { kind: "verdict"; verdict: TestVerdict; invokedFiles: string[] }
+  | { kind: "verdict"; verdict: TestVerdict; invokedFiles: string[]; executionTraceId?: string }
   | { kind: "reenter_step4"; rejected: RejectedTest[]; invokedFiles: string[] }
   // App. D.34: the Stage-2 boundary did not yield Dusk's own result schema
   // (reporter absent/crashed, OOM, our timeout, garbage) — the infrastructure
@@ -57,6 +70,15 @@ export type TestRunnerOutcome =
 
 /** RFC App. D.32 marker hint — the explicit signal a routed test intent has no locatable body. */
 export const NO_TEST_MARKER_KIND = "test_intent_no_test_marker";
+
+const MAX_FAILURE_CHARS = 4000;
+
+/** The failing cases with their messages — what the Engineer needs to act on, bounded and explicit about truncation. */
+export function renderTestFailures(result: DuskTestRunResult): string {
+  const failed = result.cases.filter((c) => c.outcome === "failed");
+  const text = failed.map((c) => `✗ ${c.name}${c.message ? `\n${c.message.trim()}` : ""}`).join("\n");
+  return text.length > MAX_FAILURE_CHARS ? `${text.slice(0, MAX_FAILURE_CHARS)}\n… (truncated; ${failed.length} failing case(s) in total)` : text;
+}
 
 export async function runTestRunner(deps: TestRunnerDeps): Promise<RuntimeResult<TestRunnerOutcome>> {
   const claims = discoverTestClaims(deps.index, deps.testIntentPath);
@@ -74,21 +96,28 @@ export async function runTestRunner(deps: TestRunnerDeps): Promise<RuntimeResult
       test_intent_path: deps.testIntentPath,
       triple_id,
       rationale,
+      stage: "marker" as const,
     }));
     return ok({ kind: "reenter_step4", rejected, invokedFiles: [] });
   }
 
-  // Stage 1 — Verifier pre-pass on each test body; collect rejected claims.
+  // Stage 1 — Verifier pre-pass. The Verifier judges a whole test body, so a file
+  // with several markers is judged once, not once per marker.
   const rejectedFiles = new Set<string>();
   const rejected: RejectedTest[] = [];
-  for (const claim of claims) {
+  const bypassed = new Set(deps.bypassedTriples ?? []);
+  const claimsByFile = new Map<string, TestClaim[]>();
+  for (const claim of claims) claimsByFile.set(claim.file, [...(claimsByFile.get(claim.file) ?? []), claim]);
+  for (const [file, fileClaims] of claimsByFile) {
+    const coveredTriples = [...new Set(fileClaims.flatMap((c) => c.coveredTriples))];
     const spawn = await deps.spawn({
       role: "verifier",
       beadId: deps.beadId,
       sessionId: deps.sessionId,
-      input: deps.prepassInput(claim),
+      workspaceDir: deps.cwd,
+      input: deps.prepassInput({ ...fileClaims[0], coveredTriples }),
       invocationSite: "test-execution",
-      intentPath: claim.testIntentPath,
+      intentPath: deps.testIntentPath,
     });
     if (!spawn.success) return spawn;
     const verdict = spawn.value.verdict;
@@ -98,13 +127,17 @@ export async function runTestRunner(deps: TestRunnerDeps): Promise<RuntimeResult
     if (!verdict || isDuskError(verdict)) {
       return ok({ kind: "no_verdict", reason: "empty", invokedFiles: [] });
     }
-    const failedTriple = verdict.per_triple.find((t) => t.focal_verdict === "fail");
-    const failed = verdict.decision === "reject" || failedTriple !== undefined;
-    if (failed) {
-      rejectedFiles.add(claim.file);
-      const rationale = failedTriple?.rationale ?? verdict.aggregate_rationale;
-      for (const triple_id of claim.coveredTriples) rejected.push({ test_intent_path: claim.testIntentPath, triple_id, rationale });
-    }
+    // Blame the triples the Verifier failed; an aggregate reject naming none blames every covered triple.
+    const failedTriples = verdict.per_triple.filter((t) => t.focal_verdict === "fail");
+    const blamed =
+      failedTriples.length > 0
+        ? failedTriples.map((t) => ({ triple_id: t.triple_id, rationale: t.rationale }))
+        : verdict.decision === "reject"
+          ? coveredTriples.map((triple_id) => ({ triple_id, rationale: verdict.aggregate_rationale }))
+          : [];
+    const blocking = blamed.filter((b) => !bypassed.has(b.triple_id));
+    if (blocking.length > 0) rejectedFiles.add(file);
+    for (const b of blocking) rejected.push({ test_intent_path: deps.testIntentPath, ...b, stage: "prepass" });
   }
 
   // Stage 2 — only Verifier-validated files reach the runner (rejected files excluded).
@@ -116,12 +149,18 @@ export async function runTestRunner(deps: TestRunnerDeps): Promise<RuntimeResult
     return ok({ kind: "reenter_step4", rejected, invokedFiles: includedFiles });
   }
 
-  const { invokedFiles, capture } = runVitest({ files: includedFiles, cwd: deps.cwd, runner: deps.vitestRunner });
+  const coveredTriples = coveredTriplesFor(deps.index, deps.testIntentPath);
+  const startedAt = Date.now();
+  const { invokedFiles, capture } = await runVitest({ files: includedFiles, cwd: deps.cwd, runner: deps.vitestRunner });
   // The mechanical floor (R4/R5/R11): read ONLY Dusk's own result schema. Never
   // infer a verdict from a tool's vocabulary, an exit code, or the absence of a
   // failure.
+  const rejectAll = (rationale: string): RejectedTest[] =>
+    (coveredTriples.length > 0 ? coveredTriples : [deps.testIntentPath]).map((triple_id) => ({ test_intent_path: deps.testIntentPath, triple_id, rationale, stage: "execution" }));
+  if (capture.setupFailure) {
+    return ok({ kind: "reenter_step4", rejected: rejectAll(`Stage-2: the project could not be prepared for its test run:\n${capture.setupFailure}`), invokedFiles });
+  }
   const read = readDuskTestResult(capture.stdout, { timedOut: capture.timedOut });
-  const coveredTriples = coveredTriplesFor(deps.index, deps.testIntentPath);
 
   if (read.outcome === "no_verdict") {
     // The Dusk result schema is absent (no project-side adapter, reporter crash,
@@ -136,27 +175,22 @@ export async function runTestRunner(deps: TestRunnerDeps): Promise<RuntimeResult
     }
     const interp = await deps.interpretTestOutput({ stdout: capture.stdout, exitCode: capture.exitCode, invokedFiles });
     if (interp.kind === "fail") {
-      const rationale = `Stage-2 (agent-read raw output): ${interp.rationale}`;
-      const rejected = (coveredTriples.length > 0 ? coveredTriples : [deps.testIntentPath]).map((triple_id) => ({
-        test_intent_path: deps.testIntentPath,
-        triple_id,
-        rationale,
-      }));
-      return ok({ kind: "reenter_step4", rejected, invokedFiles });
+      return ok({ kind: "reenter_step4", rejected: rejectAll(`Stage-2 (agent-read raw output): ${interp.rationale}`), invokedFiles });
     }
     return ok({ kind: "no_verdict", reason: interp.reason, invokedFiles });
   }
+  const executionTraceId = deps.onExecution?.({
+    command: capture.command ?? "(injected test runner)",
+    passed: read.result.passed,
+    failed: read.result.failed,
+    durationMs: Date.now() - startedAt,
+  });
   if (read.outcome === "fail") {
     // gap #1 / R7: a content Stage-2 `fail` re-enters Step 4 (re-draft + BLOCK
     // commit), routed through the orchestrator's EXISTING livelock-observation
     // block via the `reenter_step4` outcome — zero new orchestrator branches.
-    const rationale = `Stage-2: ${read.result.failed} failing test(s) for this triple`;
-    const failedRejected = (coveredTriples.length > 0 ? coveredTriples : [deps.testIntentPath]).map((triple_id) => ({
-      test_intent_path: deps.testIntentPath,
-      triple_id,
-      rationale,
-    }));
-    return ok({ kind: "reenter_step4", rejected: failedRejected, invokedFiles });
+    const rationale = [`Stage-2: ${read.result.failed} failing test(s)`, renderTestFailures(read.result)].filter(Boolean).join("\n");
+    return ok({ kind: "reenter_step4", rejected: rejectAll(rationale), invokedFiles });
   }
 
   const verdict = assembleTestVerdict({
@@ -165,5 +199,5 @@ export async function runTestRunner(deps: TestRunnerDeps): Promise<RuntimeResult
     result: read.result,
     outcome: "pass",
   });
-  return ok({ kind: "verdict", verdict, invokedFiles });
+  return ok({ kind: "verdict", verdict, invokedFiles, ...(executionTraceId ? { executionTraceId } : {}) });
 }
