@@ -98,13 +98,13 @@ export type ShortCycleDeps = {
 export type ShortCycleOutcome =
   | { kind: "converged"; verdict: Verdict; verifierTrace: SubAgentTrace; tickTraceId: string; perEntryIters: number; lifetimeIters: number; lowConfidenceSupports: LowConfidenceSupport[]; diagnosisWrites: number; approach: string | null }
   | { kind: "livelock"; report: TestVerifierLivelockReport; perEntryIters: number; lifetimeIters: number }
-  | { kind: "per_entry_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisWrites: number }
+  | { kind: "per_entry_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisWrites: number; feedback: string | null }
   | { kind: "escalated_iter15"; diagnosis: string; perEntryIters: number; lifetimeIters: number }
   // App. D.34 (gap #2 / R6/R10): the Verifier returned no usable verdict
   // (empty/degraded) — INFRASTRUCTURE, routed to the finite no_verdict recovery
   // axis. NEVER a content reject, NEVER a terminal recoverable:false downgrade.
   | { kind: "no_verdict"; reason: NoVerdictReason; failedRole: "engineer" | "verifier"; perEntryIters: number; lifetimeIters: number }
-  | { kind: "budget_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisHistory: string[] };
+  | { kind: "budget_exhausted"; perEntryIters: number; lifetimeIters: number; diagnosisHistory: string[]; feedback: string | null };
 
 /** A verdict-channel error the Engineer can fix by editing files — content feedback, never infrastructure. */
 const CONTENT_ERROR_KINDS = new Set<string>(["test_intent_no_test_marker"]);
@@ -167,8 +167,8 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
     deps.writeDiagnosis ? deps.writeDiagnosis(text) : writeDiagnosisMemory(deps.rootDir, deps.beadId, text);
 
   const budgetOutcome = (): ShortCycleOutcome | null => {
-    if (lifetimeIter >= deps.lifetimeMax) return { kind: "budget_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisHistory };
-    if (perEntryIter >= deps.perEntryMax) return { kind: "per_entry_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisWrites };
+    if (lifetimeIter >= deps.lifetimeMax) return { kind: "budget_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisHistory, feedback };
+    if (perEntryIter >= deps.perEntryMax) return { kind: "per_entry_exhausted", perEntryIters: perEntryIter, lifetimeIters: lifetimeIter, diagnosisWrites, feedback };
     return null;
   };
 
@@ -314,6 +314,7 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
       role: "bead-orchestrator",
       beadId: deps.beadId,
       sessionId: deps.sessionId,
+      workspaceDir: deps.workspaceDir,
       input: "route",
       iterationNumber: perEntryIter,
       invocationSite: "short-cycle",
@@ -347,10 +348,9 @@ export async function runShortCycle(deps: ShortCycleDeps): Promise<RuntimeResult
     }
 
     // 9. Budget checks (lifetime is the hard cap; checked before per-entry).
+    feedback = renderRejection(failingTriples);
     const bounded = budgetOutcome();
     if (bounded) return ok(bounded);
-
     // 10. Re-draft on focal failure.
-    feedback = renderRejection(failingTriples);
   }
 }

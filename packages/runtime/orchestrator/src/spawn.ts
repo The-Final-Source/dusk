@@ -23,7 +23,13 @@ import { checkRoleVersion, loadRoleFile, subagentType } from "./roleFile.js";
 export type Clock = { now: () => number };
 
 /** The Claude Code Task tool, abstracted for injection (production bridges to the real tool). */
-export type TaskCall = { subagentType: string; prompt: string; tools: string[] };
+export type TaskCall = {
+  subagentType: string;
+  prompt: string;
+  tools: string[];
+  /** The bead checkout to work in. Absent for sub-agents that touch no bead (e.g. the Author). */
+  workspaceDir?: string;
+};
 export type TaskResult = {
   output: string;
   model?: string;
@@ -61,7 +67,7 @@ export type SpawnDeps = {
 };
 
 let traceCounter = 0;
-function defaultTraceId(clock: Clock): string {
+export function nextTraceId(clock: Clock): string {
   traceCounter += 1;
   return `tr_${clock.now()}${String(traceCounter).padStart(4, "0")}`;
 }
@@ -100,7 +106,7 @@ export async function spawnSubAgent(params: SpawnParams, deps: SpawnDeps): Promi
   const { role, sessionId, input } = params;
   const { rootDir, env, clock } = deps;
   const sink = deps.traceSink ?? ((trace: SubAgentTrace) => appendTraceRotating(rootDir, trace));
-  const mkTraceId = deps.traceId ?? (() => defaultTraceId(clock));
+  const mkTraceId = deps.traceId ?? (() => nextTraceId(clock));
 
   // Stage 0: role file + version enforcement (before any spawn).
   const roleResult = loadRoleFile(rootDir, role);
@@ -157,11 +163,15 @@ export async function spawnSubAgent(params: SpawnParams, deps: SpawnDeps): Promi
         aspectId: params.aspectId,
         sessionId,
         beadId: params.beadId,
+        ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
         iterationNumber: params.iterationNumber,
         assembledPrompt,
         input,
         reportUsage: (u) => {
-          usage = u;
+          // A verdict may take several model calls (routing, a retry): every one counts.
+          usage = usage
+            ? { ...u, promptTokens: usage.promptTokens + u.promptTokens, completionTokens: usage.completionTokens + u.completionTokens, costUsd: usage.costUsd + u.costUsd }
+            : u;
         },
       });
     } catch (e) {
@@ -180,7 +190,7 @@ export async function spawnSubAgent(params: SpawnParams, deps: SpawnDeps): Promi
   } else {
     let result: TaskResult;
     try {
-      result = await deps.taskRunner({ subagentType: subagentType(role), prompt: assembledPrompt, tools: toolScope.tools });
+      result = await deps.taskRunner({ subagentType: subagentType(role), prompt: assembledPrompt, tools: toolScope.tools, ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}) });
     } catch (e) {
       if (!isModelCallFailure(e)) throw e;
       return {
@@ -220,6 +230,8 @@ export async function spawnSubAgent(params: SpawnParams, deps: SpawnDeps): Promi
     completion_tokens: completionTokens,
     latency_ms: latencyMs,
     cost_usd: costUsd,
+    // Ties an Author trace to the dialog whose intents it helped write (provenance audit).
+    ...(params.dialogId ? { input_summary: { dialog_id: params.dialogId } } : {}),
     ...(deps.indexSnapshotId ? { index_snapshot_id: deps.indexSnapshotId } : {}),
     skills_loaded: frontmatter.skills,
     ...(params.iterationNumber !== undefined ? { iteration_number: params.iterationNumber } : {}),

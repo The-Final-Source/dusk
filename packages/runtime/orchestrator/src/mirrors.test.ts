@@ -17,7 +17,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { readRuntimeEnv } from "./env.js";
 import { clearSnapshot } from "./snapshot.js";
-import { runImplement, type RunImplementDeps } from "./stateMachine.js";
+import { runImplement } from "./stateMachine.js";
+import type { RunImplementDeps } from "./types.js";
 
 // P5-T12 — an unreachable mirror sink never blocks or fails a pipeline run.
 // The forwarder tails traces.jsonl out-of-band (design D4); the mocked
@@ -81,7 +82,10 @@ describe("P5-T12 — an unreachable OTLP sink does not block or fail the run", (
       rootDir: mg.repoDir,
       sessionId: "p5t12",
       env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
-      taskRunner: async () => ({ output: "ok", model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 }),
+      taskRunner: async (call) => {
+        if (call.subagentType === "dusk-engineer") writeFileSync(join(call.workspaceDir!, "draft.ts"), "export const draft = 1;\n");
+        return { output: "ok", model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 };
+      },
       verifierFactory: accept,
       buildIndex,
       clock: fixedClock(1_000),

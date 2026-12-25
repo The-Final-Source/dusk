@@ -26,6 +26,9 @@ export * from "./snapshot.js";
 export * from "./beadDelta.js";
 export * from "./activeRun.js";
 export * from "./summary.js";
+export * from "./types.js";
+export * from "./engineerTask.js";
+export { cancelledError } from "./runContext.js";
 export * from "./stateMachine.js";
 // The short-cycle gate contract, re-exported so the MCP write surface can type
 // its forwarded `gate` without a direct short-cycle dependency.

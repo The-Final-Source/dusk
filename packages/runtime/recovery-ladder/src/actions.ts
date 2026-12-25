@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { commitBead, type CommitResult, type GitRunner } from "@dusk/runtime-commit";
-import { duskError, ok, type BeadDag, type CommitTrailers, type DuskError, type RuntimeResult, type TestVerifierLivelockReport } from "@dusk/core-schema";
+import { duskError, ok, type BeadDag, type BypassedTestIntent, type CommitTrailers, type DuskError, type RuntimeResult, type TestVerifierLivelockReport } from "@dusk/core-schema";
 import { stringify as yamlStringify } from "yaml";
 
 /**
@@ -115,6 +115,10 @@ export type FreezeResumeState = {
   branch: string;
   /** The bead whose worktree this one runs in (its group's first bead; itself when absent). */
   worktree_bead?: string;
+  /** The draft stands and only the instrument failed: resume at verification, not at a new draft. */
+  verify_first?: boolean;
+  /** Test triples the operator accepted as-is (carried across further pauses). */
+  waived?: BypassedTestIntent[];
   /** Why the bead paused — handed to the Engineer on resume. */
   feedback?: string;
   /** A Test-Verifier livelock awaiting `dusk_resolve_livelock`. */

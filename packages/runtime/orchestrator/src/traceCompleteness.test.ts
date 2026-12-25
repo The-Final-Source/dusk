@@ -16,7 +16,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { readRuntimeEnv } from "./env.js";
 import { clearSnapshot } from "./snapshot.js";
-import { runImplement, type RunImplementDeps } from "./stateMachine.js";
+import { runImplement } from "./stateMachine.js";
+import type { RunImplementDeps } from "./types.js";
 
 // P5-T1 — every sub-agent call emits one fully-populated SubAgentTrace.
 // One pipeline run (zero-model, scripted-verdict double) exercises a stuckness
@@ -52,11 +53,13 @@ function buildIndex(): DerivedIndex {
   return buildDerivedIndex(
     [
       rec("src/widget.ts", "intent", "api/widget", "widget", ["shape"]),
+      rec("src/widget.ts", "intent", "observability/log", "log", ["emit"]),
       rec("src/widget.unit.test.ts", "intent-test", "api/widget/unit-tests", "t", ["covers-shape"]),
     ],
     new Map([
       ["api/widget", mkIntent("api/widget", "shape")],
       ["api/widget/unit-tests", mkIntent("api/widget/unit-tests", "covers-shape")],
+      ["observability/log", mkIntent("observability/log", "emit")],
     ]),
   );
 }
@@ -93,7 +96,7 @@ describe("P5-T1 — a pipeline exercising stuckness, confirmation, and livelock 
     //    both confirmations accept → flaky_verdict_dismissed.
     //  - test-bead pre-pass: always rejects with an object-slot-concentrated
     //    rationale → three re-entries → livelock fires.
-    let implLongCalls = 0;
+    let regressionCalls = 0;
     const factory: VerifierFactory = makeScriptedVerdictFactory((ctx) => {
       const p = ctx.assembledPrompt;
       if (p.includes("Does the test in")) {
@@ -104,14 +107,12 @@ describe("P5-T1 — a pipeline exercising stuckness, confirmation, and livelock 
           aggregate_rationale: "the test leaves the object slot unconstrained",
         };
       }
-      if (p.includes("Re-verify api/widget/unit-tests")) {
-        return { intent_path: ctx.intentPath, decision: "accept", per_triple: [], aggregate_rationale: "ok" };
-      }
-      if (p.includes("Re-verify api/widget ")) {
-        implLongCalls += 1;
-        return implLongCalls === 1
-          ? { intent_path: ctx.intentPath, decision: "reject", per_triple: [tripleVerdict("shape", "fail")], aggregate_rationale: "regression suspected" }
-          : { intent_path: ctx.intentPath, decision: "accept", per_triple: [tripleVerdict("shape", "pass")], aggregate_rationale: "ok" };
+      // The regression surface: an unrelated intent claimed in the file the bead edits.
+      if (p.includes("Re-verify observability/log ")) {
+        regressionCalls += 1;
+        return regressionCalls === 1
+          ? { intent_path: ctx.intentPath, decision: "reject", per_triple: [tripleVerdict("emit", "fail")], aggregate_rationale: "regression suspected" }
+          : { intent_path: ctx.intentPath, decision: "accept", per_triple: [tripleVerdict("emit", "pass")], aggregate_rationale: "ok" };
       }
       if (p.includes("Evaluate the focal claims of api/widget/unit-tests")) {
         return { intent_path: ctx.intentPath, decision: "accept", per_triple: [tripleVerdict("covers-shape", "pass")], aggregate_rationale: "ok" };
@@ -136,9 +137,14 @@ describe("P5-T1 — a pipeline exercising stuckness, confirmation, and livelock 
       rootDir: mg.repoDir,
       sessionId: "p5t1",
       env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
-      taskRunner: async () => {
+      taskRunner: async (call) => {
         taskRunnerCalls += 1;
-        return { output: "drafted the widget shape change", model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 };
+        // The Engineer really edits the claimed file, so the long cycle has a surface to sample.
+        if (call.subagentType === "dusk-engineer") {
+          mkdirSync(join(call.workspaceDir!, "src"), { recursive: true });
+          writeFileSync(join(call.workspaceDir!, "src/widget.ts"), `export const widget = ${taskRunnerCalls};\n`);
+        }
+        return { output: `drafted the widget shape change\nApproach: attempt-${taskRunnerCalls}`, model: "claude-sonnet-4-6", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 1 };
       },
       verifierFactory: countingFactory,
       buildIndex,
@@ -159,7 +165,8 @@ describe("P5-T1 — a pipeline exercising stuckness, confirmation, and livelock 
     const traces = readTraces(mg.repoDir);
 
     // ---- One event per sub-agent call; every event schema-valid. ----
-    expect(traces.length).toBe(taskRunnerCalls + verifierCalls);
+    // (Deterministic pipeline records — a commit, a livelock signal — are traced too, under model "none".)
+    expect(traces.filter((t) => t.model !== "none").length).toBe(taskRunnerCalls + verifierCalls);
     expect(new Set(traces.map((t) => t.trace_id)).size).toBe(traces.length);
     for (const t of traces) SubAgentTraceSchema.parse(t);
 

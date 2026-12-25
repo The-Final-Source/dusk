@@ -16,7 +16,15 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { readRuntimeEnv } from "./env.js";
 import { clearSnapshot } from "./snapshot.js";
-import { runImplement, type RunImplementDeps } from "./stateMachine.js";
+import { runImplement } from "./stateMachine.js";
+import type { TaskCall } from "./spawn.js";
+import type { RunImplementDeps } from "./types.js";
+
+/** An Engineer double that does what the real one does: edit files in the bead's checkout. */
+let drafts = 0;
+const draftIn = (call: TaskCall): void => {
+  if (call.subagentType === "dusk-engineer") writeFileSync(join(call.workspaceDir!, `draft-${++drafts}.ts`), `export const draft = ${drafts};\n`);
+};
 
 // §13.1 — dusk_implement 9-step pipeline e2e (zero-model via the scripted double).
 
@@ -85,7 +93,7 @@ function deps(): RunImplementDeps {
     rootDir: mg.repoDir,
     sessionId: "e2e",
     env: readRuntimeEnv({ DUSK_SPAWN_MODE: "test" }),
-    taskRunner: async () => ({ output: "drafted", model: "claude-sonnet-4-6", promptTokens: 5, completionTokens: 2, costUsd: 0.001, latencyMs: 3 }),
+    taskRunner: async (call) => (draftIn(call), { output: "drafted", model: "claude-sonnet-4-6", promptTokens: 5, completionTokens: 2, costUsd: 0.001, latencyMs: 3 }),
     verifierFactory: acceptFactory,
     buildIndex,
     clock: fixedClock(1_000),
@@ -98,7 +106,7 @@ function deps(): RunImplementDeps {
 
 describe("13.1 — fresh request walks the full pipeline", () => {
   test("converges, lands one commit per bead on main, returns a complete Step-9 summary", async () => {
-    const result = await runImplement({ request: "add the api/widget shape", scopeHint: ["api/widget"] }, deps());
+    const result = await runImplement({ request: "add the api/widget shape", scopeHint: ["api/widget", "api/widget/unit-tests"] }, deps());
     expect(result.success).toBe(true);
     if (!result.success) return;
     const summary = result.value;
