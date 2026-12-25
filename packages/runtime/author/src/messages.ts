@@ -191,7 +191,15 @@ export function renderFinalizeReady(state: DialogState, ctx: RenderContext): str
   ]);
 }
 
-/** The ONLY message that says "committed"; composed after every rename succeeded. */
-export function renderCommitted(dialogId: string, writes: PlannedIntent[]): string {
-  return `Committed ${plural(writes.length, "intent file")}:\n${bullets(writes.map((w) => describeWrite(w).replace(/^create/, "created").replace(/^update/, "updated")))}\n\nDialog ${dialogId} is complete and closed.`;
+/**
+ * The ONLY message that reports files as written; composed after every write
+ * succeeded. Implementation worktrees are cut from HEAD, so it names the git step.
+ */
+export function renderFinalized(dialogId: string, writes: PlannedIntent[], intentsDir: string): string {
+  const lines = writes.map((w) => describeWrite(w).replace(/^create/, "created").replace(/^update/, "updated"));
+  return paragraphs([
+    `Wrote ${plural(writes.length, "intent file")} under ${intentsDir}:\n${bullets(lines)}`,
+    `Dialog ${dialogId} is complete and closed.`,
+    `Next: commit these files to git (git add ${intentsDir} && git commit) before you run dusk implement — it refuses to run while files under ${intentsDir} are uncommitted.`,
+  ]);
 }

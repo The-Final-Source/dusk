@@ -229,7 +229,10 @@ async function driveToCommitInner(runtime: AuthorRuntime, repo: TempRepo, reques
     } else if (stage === 4 || stage === "4.5") {
       const state = readDialogState(repo.dir, id);
       const picked = state.success && state.value.intents_drafted.some((d) => d.pyramid_picked !== undefined);
-      result = picked
+      const asksReciprocal = result.value.next_question.includes("Add the reciprocal edge");
+      result = asksReciprocal
+        ? await runtime.continue({ dialog_id: id, response: "no", payload: { kind: "decline_reciprocal" } })
+        : picked
         ? await runtime.continue({ dialog_id: id, response: "confirm", payload: { kind: "confirm_draft" } })
         : await runtime.continue({ dialog_id: id, response: "no test children needed", payload: { layers: [] } });
     } else {

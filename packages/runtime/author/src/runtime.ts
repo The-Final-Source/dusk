@@ -57,7 +57,7 @@ import { validateDrafts } from "./validateDraft.js";
  *
  * The runtime owns the truth about the dialog: every reply's `stage` is the
  * persisted `current_stage`, every Stage-4 reply states the drafted set from
- * state, and only a successful `finalize` says "committed".
+ * state, and only a successful `finalize` reports files as written.
  */
 
 export type AuthorRuntimeDeps = {
@@ -343,6 +343,7 @@ export function createAuthorRuntime(deps: AuthorRuntimeDeps): AuthorRuntime {
         rootDir: deps.rootDir,
         intentsDir,
         state,
+        finalizedAt: iso(deps.clock),
         ...(deps.finalizeFs ? { fs: deps.finalizeFs } : {}),
       });
     });

@@ -1,8 +1,9 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { describe, expect, test } from "vitest";
-import type { DraftIntent, ScriptedAuthorResponse } from "@dusk/core-schema";
+import { AuthorFinalizeRecordSchema, authorFinalizeRecordsPath, type DraftIntent, type ScriptedAuthorResponse } from "@dusk/core-schema";
 import { readIntentFile } from "@dusk/core-parser";
 import { buildDialogState, createTempRepo, makeScriptedAuthorGenerator, manualClock, readDialogTail, type TempRepo } from "@dusk/test-harness";
 
@@ -395,6 +396,7 @@ describe("3.10 — Stage-5 finalize atomicity (P4-T7)", () => {
         writeFileSync(path, content, "utf8");
       },
       rename: (from: string, to: string) => renameSync(from, to),
+      append: (path: string, content: string) => appendFileSync(path, content, "utf8"),
     };
     const runtime = makeRuntime(repo, FULL_SCRIPT, { finalizeFs: failingFs });
     const started = await runtime.start({ request: "add cursor encoding for paginated lists" });
@@ -421,7 +423,38 @@ describe("3.10 — Stage-5 finalize atomicity (P4-T7)", () => {
     ]) {
       expect(repo.exists(`.ia/intents/${path}/intent.yaml`)).toBe(false);
     }
-    // The dialog is preserved for a re-finalize.
+    // The dialog is preserved for a re-finalize, and no record claims it happened.
+    expect(repo.exists(`.ia/runtime/dialogs/${id}/state.md`)).toBe(true);
+    expect(repo.exists(".ia/observability/author-finalize.jsonl")).toBe(false);
+    repo.cleanup();
+  });
+
+  test("success appends one durable record whose hashes match the written bytes, and names the git step", async () => {
+    const repo = createTempRepo({ git: false });
+    const { runtime, id } = await driveToFinalizeReady(repo);
+    const finalized = await runtime.finalize({ dialog_id: id });
+    if (!finalized.success) throw new Error(finalized.error.message);
+    const lines = repo.read(".ia/observability/author-finalize.jsonl").trimEnd().split("\n");
+    expect(lines).toHaveLength(1);
+    const record = AuthorFinalizeRecordSchema.parse(JSON.parse(lines[0]));
+    expect(record).toMatchObject({ dialog_id: id, finalized_at: new Date(NOW).toISOString(), user_turns: 5, intents_created: finalized.value.intents_created });
+    for (const path of record.intents_created) {
+      expect(record.intent_sha256[path]).toBe(createHash("sha256").update(repo.read(`.ia/intents/${path}/intent.yaml`)).digest("hex"));
+    }
+    expect(finalized.value.message).toContain("commit these files to git");
+    repo.cleanup();
+  });
+
+  test("a failed record append surfaces, restores the tree and keeps the dialog", async () => {
+    const repo = createTempRepo({ git: false });
+    const { id } = await driveToFinalizeReady(repo);
+    const recordPath = authorFinalizeRecordsPath(repo.dir);
+    mkdirSync(recordPath, { recursive: true }); // a directory where the file belongs → EISDIR
+    const failed = await makeRuntime(repo, []).finalize({ dialog_id: id });
+    if (failed.success) throw new Error("expected a failure");
+    expect(failed.error).toMatchObject({ kind: "author_finalize_partial_failure", recoverable: true });
+    expect(failed.error.details?.reason).toContain("finalize record");
+    expect(repo.exists(".ia/intents/api/pagination/cursor-only/cursor-encode/intent.yaml")).toBe(false);
     expect(repo.exists(`.ia/runtime/dialogs/${id}/state.md`)).toBe(true);
     repo.cleanup();
   });

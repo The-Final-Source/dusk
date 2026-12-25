@@ -18,7 +18,8 @@ exactly one tool; print the response in a readable form.
   reopens drafting).
 - `/dusk-author --finalize <dialog_id>` → call
   `dusk_author_finalize({ dialog_id })`. Print its `message`, which lists the
-  created and updated intents.
+  created and updated intents and the next step: commit them to git before
+  implementing, because `dusk implement` refuses to run on uncommitted intents.
 
 Only a successful `dusk_author_finalize` writes files. Never tell the user that
 intents were committed, or that the dialog is complete, before it returned.

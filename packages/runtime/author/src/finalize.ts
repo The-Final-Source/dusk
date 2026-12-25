@@ -1,12 +1,22 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { duskError, err, ok, type DialogState, type RuntimeResult } from "@dusk/core-schema";
+import {
+  AuthorFinalizeRecordSchema,
+  authorFinalizeRecordsPath,
+  duskError,
+  err,
+  ok,
+  type AuthorFinalizeRecord,
+  type DialogState,
+  type RuntimeResult,
+} from "@dusk/core-schema";
 import { serializeIntent } from "@dusk/core-parser";
 
 import { destroyDialog } from "./dialogStore.js";
 import { existingIntentLookup, intentFilePath } from "./existing.js";
-import { renderCommitted } from "./messages.js";
+import { renderFinalized } from "./messages.js";
 import { planDrafts } from "./validateDraft.js";
 
 /**
@@ -17,24 +27,32 @@ import { planDrafts } from "./validateDraft.js";
  * come from `planDrafts` — the same plan Stage 4.5 validated: new intents are
  * created, a draft of an existing intent patches or rewrites it, and an in-place
  * triple edit (`scoped_triple_edit`) replaces one triple.
+ *
+ * Before the dialog is destroyed, one `AuthorFinalizeRecord` line is appended to
+ * the durable record file: the proof that these exact bytes came out of a dialog.
+ * It is part of the transaction — no record, no commit.
  */
 
 export type FinalizeFs = {
   writeFile: (path: string, content: string) => void;
   rename: (from: string, to: string) => void;
   mkdir: (dir: string) => void;
+  append: (path: string, content: string) => void;
 };
 
 const realFs: FinalizeFs = {
   writeFile: (path, content) => writeFileSync(path, content, "utf8"),
   rename: (from, to) => renameSync(from, to),
   mkdir: (dir) => mkdirSync(dir, { recursive: true }),
+  append: (path, content) => appendFileSync(path, content, "utf8"),
 };
 
 export type FinalizeInput = {
   rootDir: string;
   intentsDir: string;
   state: DialogState;
+  /** Clock-injected ISO timestamp for the finalize record. */
+  finalizedAt: string;
   fs?: FinalizeFs;
 };
 
@@ -48,6 +66,16 @@ export type FinalizeOutcome = {
 };
 
 type PlannedWrite = { intentPath: string; finalPath: string; tempPath: string; content: string; original: string | null };
+
+const finalizeRecord = (state: DialogState, plan: PlannedWrite[], finalizedAt: string): AuthorFinalizeRecord =>
+  AuthorFinalizeRecordSchema.parse({
+    schema_version: 1,
+    dialog_id: state.dialog_id,
+    finalized_at: finalizedAt,
+    user_turns: state.transcript.filter((t) => t.role === "user").length,
+    intents_created: plan.map((w) => w.intentPath),
+    intent_sha256: Object.fromEntries(plan.map((w) => [w.intentPath, createHash("sha256").update(w.content, "utf8").digest("hex")])),
+  });
 
 export function finalizeDialog(input: FinalizeInput): RuntimeResult<FinalizeOutcome> {
   const fs = input.fs ?? realFs;
@@ -110,18 +138,31 @@ export function finalizeDialog(input: FinalizeInput): RuntimeResult<FinalizeOutc
 
   // ---- Phase B: rename all (restore any already-renamed target on failure). ----
   const renamed: PlannedWrite[] = [];
+  const rollback = (): void => {
+    for (const r of renamed) {
+      if (r.original !== null) writeFileSync(r.finalPath, r.original, "utf8");
+      else rmSync(r.finalPath, { force: true });
+    }
+    cleanupTemps();
+  };
   for (const w of plan) {
     try {
       fs.rename(w.tempPath, w.finalPath);
       renamed.push(w);
     } catch (error) {
-      for (const r of renamed) {
-        if (r.original !== null) writeFileSync(r.finalPath, r.original, "utf8");
-        else rmSync(r.finalPath, { force: true });
-      }
-      cleanupTemps();
+      rollback();
       return err(partialFailure(w.intentPath, (error as Error).message));
     }
+  }
+
+  // ---- Phase C: append the durable record (every file is in place). ----
+  const recordPath = authorFinalizeRecordsPath(input.rootDir);
+  try {
+    fs.mkdir(dirname(recordPath));
+    fs.append(recordPath, `${JSON.stringify(finalizeRecord(state, plan, input.finalizedAt))}\n`);
+  } catch (error) {
+    rollback();
+    return err(partialFailure(recordPath, `could not append the finalize record: ${(error as Error).message}`));
   }
 
   // ---- Success: destroy the dialog (single atomic transaction completed). ----
@@ -129,6 +170,6 @@ export function finalizeDialog(input: FinalizeInput): RuntimeResult<FinalizeOutc
   return ok({
     intents_created: plan.map((w) => w.intentPath),
     intents_updated: writes.filter((w) => w.previous !== null).map((w) => w.intent.id),
-    message: renderCommitted(state.dialog_id, writes),
+    message: renderFinalized(state.dialog_id, writes, input.intentsDir),
   });
 }

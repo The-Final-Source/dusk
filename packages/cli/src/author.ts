@@ -20,8 +20,9 @@ export const AUTHOR_HELP = `dusk author <request>
   Open an intent-authoring dialog (the 5-stage flow: framing → discovery →
   practice → drafting → commit) and print the dialog id + first question.
   dusk author --continue <dialog_id> <response>   advance the dialog one turn
-  dusk author --finalize <dialog_id>              atomically commit the drafted intents
-  Nothing is written under .ia/intents until --finalize succeeds.
+  dusk author --finalize <dialog_id>              atomically write the drafted intents
+  Nothing is written under .ia/intents until --finalize succeeds. Commit the
+  written intents to git before dusk implement.
   Test layers: one pick covers every drafted intent, e.g. "unit and integration, except api/health".
   Example: dusk author "add cursor encoding for paginated lists"
   Example: dusk author --continue dlg_20260610120000001 "yes that framing is correct"
