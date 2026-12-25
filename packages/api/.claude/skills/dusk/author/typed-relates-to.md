@@ -31,10 +31,13 @@ Stage 4.5 bounces any other kind back to you with this skill named.
 
 Edges are directional, and some have a meaningful reciprocal on the target:
 
-- A `implies` B → propose `sibling` (or `parent`) on B pointing back at A, so
-  readers of B discover A. Ask the user before adding it — never add silently.
-- A `conflicts` B → the reciprocal `conflicts` edge on B is strongly
-  recommended (conflict detection walks from EITHER endpoint).
+- A `implies` B → a `sibling` on B pointing back at A, so readers of B discover
+  A. The RUNTIME asks the user about all of these at once after the layer pick
+  and writes the confirmed edges itself, into the draft or the existing file —
+  do not draft them and do not ask.
+- A `conflicts` B → draft the reciprocal `conflicts` edge on B as well (conflict
+  detection walks from EITHER endpoint). When B already exists, that is a patch:
+  a draft with B's id and only `relates_to`.
 - A `supersedes` B → no reciprocal; the superseded intent stays untouched.
 
 ## Decision table for Stage-2 tension resolutions
@@ -42,6 +45,7 @@ Edges are directional, and some have a meaningful reciprocal on the target:
 | User's resolution of a tension | Edge to emit |
 |---|---|
 | "extend the existing intent" | author under its path; no edge needed |
+| "say so on both sides" | none; patch the existing description |
 | "the new rule replaces it" | `supersedes` → existing |
 | "both, but never together" | `conflicts` → existing (+ reciprocal) |
 | "new work depends on it" | `implies` → existing |

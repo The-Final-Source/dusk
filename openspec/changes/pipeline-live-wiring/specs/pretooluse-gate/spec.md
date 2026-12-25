@@ -23,6 +23,15 @@ Checks 1 and 6 SHALL be evaluated on the parsed syntax tree of every extension t
 - **WHEN** a decorated function destructures its parameters over several lines
 - **THEN** those lines are not reported
 
+### Requirement: Conflicting intents never share a file
+
+The gate SHALL reject, with kind `conflicting_claims`, a file that claims two intents linked by a `conflicts` relation in either direction. It SHALL use the same predicate as `dusk doctor`, so the gate never admits what doctor later flags. Any number of intents not so linked MAY claim one file or declaration.
+
+#### Scenario: A one-sided conflict is enough
+
+- **WHEN** `api/left` declares `conflicts` with `api/right` and one file claims both
+- **THEN** the gate blocks with `conflicting_claims`, naming both intents and their lines
+
 ## MODIFIED Requirements
 
 ### Requirement: PreToolUse hook wire format and fail-safe

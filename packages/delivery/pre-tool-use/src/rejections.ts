@@ -3,9 +3,9 @@ import { extname, resolve } from "node:path";
 import { SOURCE_EXT } from "@dusk/core-decoration";
 
 /**
- * The 18 mechanical rejection kinds (12 from RFC App. A.8 + 5 from D.28
- * universal-decoration-coverage + 1 from D.32 test-pyramid-routing) plus the
- * fail-safe kind — 19 entries. The D.28 coverage kinds and the D.32 reverse-of-
+ * The 19 mechanical rejection kinds (12 from RFC App. A.8 + 5 from D.28
+ * universal-decoration-coverage + 1 from D.32 test-pyramid-routing +
+ * 1 from D.35) plus the fail-safe kind — 20 entries. The D.28 coverage kinds and the D.32 reverse-of-
  * Check-9 kind are gate-only and NOT part of the v1 10-check→12-kind matrix, so
  * the v1 count of 12 still stands (App. A.8 carries a v1.x note pointing here).
  */
@@ -32,6 +32,8 @@ export const REJECTION_KINDS = [
   // 1 from D.32 test-pyramid-routing — the reverse of Check 9 (a focal non-test
   // marker may not claim a test-suffix intent; gate-only, v1.x)
   "non_test_marker_on_test_intent",
+  // 1 from D.35 — a pair of `conflicts` intents claimed in one file
+  "conflicting_claims",
   // fail-safe
   "hook_internal_error",
 ] as const;

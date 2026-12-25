@@ -56,6 +56,21 @@ describe("PreToolUse checks (P1-T10 — rejection surface)", () => {
 
 // D.32 / design D4 — the reverse of Check 9, scoped exactly to the focal claim
 // of the test-suffix intent itself.
+describe("conflicting claims — the file-level rule `dusk doctor` applies", () => {
+  const claims = (a: string, b: string, project: ProjectContext): RejectionKind[] =>
+    runChecks(`// @intent ${a} [a]\nexport const one = 1;\n\n// @intent ${b} [a]\nexport const two = 2;\n`, FILE(), project).rejections.map((r) => r.kind);
+
+  test("two intents linked by a one-sided `conflicts` edge may not share a file; unrelated ones may", () => {
+    intent("api/left", ["a"], "relates_to:\n  - kind: conflicts\n    target: api/right\n");
+    intent("api/right", ["a"]);
+    intent("api/other", ["a"]);
+    const project = loadProject(FILE())!;
+    expect(claims("api/left", "api/right", project)).toEqual(["conflicting_claims"]);
+    expect(claims("api/right", "api/left", project)).toEqual(["conflicting_claims"]);
+    expect(claims("api/left", "api/other", project)).toEqual([]);
+  });
+});
+
 describe("reverse of Check 9 — a focal non-test marker may not claim a test-suffix intent", () => {
   const kinds = (content: string): string[] => runChecks(content, FILE(), ctx).rejections.map((r) => r.kind);
 
@@ -144,11 +159,11 @@ describe("PreToolUse sidecar checks (D.28 — per-file `<stem>.intent`)", () => 
 
 // D.28 §5.1 + D.32 — the rejection surface grows by the 5 coverage kinds and the
 // 1 test-pyramid-routing reverse-of-Check-9 kind.
-describe("REJECTION_KINDS (D.28 + D.32 — 18 mechanical + fail-safe)", () => {
+describe("REJECTION_KINDS (D.28 + D.32 + D.35 — 19 mechanical + fail-safe)", () => {
   const D28_KINDS = ["malformed_sidecar", "sidecar_target_missing", "unresolved_anchor", "overlapping_anchors", "uncovered_target_lines"] as const;
 
-  test("has 19 entries (18 mechanical + hook_internal_error)", () => {
-    expect(REJECTION_KINDS).toHaveLength(19);
+  test("has 20 entries (19 mechanical + hook_internal_error)", () => {
+    expect(REJECTION_KINDS).toHaveLength(20);
   });
 
   test("includes all 5 D.28 coverage kinds, none colliding", () => {

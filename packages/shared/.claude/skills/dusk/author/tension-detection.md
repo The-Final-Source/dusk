@@ -8,6 +8,14 @@ Stage 2 surfaces every existing intent the grep pass matched and classifies its
 tension with the request into one of four classes. Every surfaced tension MUST
 become a user decision — never silently resolve one.
 
+Tension detection runs in BOTH directions: against intents that *exist* (the four
+classes below) and against an intent the request *depends on but that doesn't
+exist yet* — the **`prerequisite`** class (the fifth). See the
+`prerequisite-tension` skill: surface a `prerequisite` tension (target = the
+missing intent's proposed path) and recommend authoring the dependency first. This
+is general — any unmet dependency — with the greenfield foundation (an empty
+`intent_census`) as the most common instance, not a special mode.
+
 ## The four classes
 
 - `conflict` — the existing intent and the new request cannot both hold.
@@ -39,13 +47,25 @@ For each grep candidate, read its description + triples and ask, in order:
 
 ## Resolution options to offer per class
 
-- conflict → "supersede the existing intent" | "narrow the new intent's scope
-  so they don't intersect" | "abandon this part of the request"
-- overlap → "extend the existing intent (author under its path)" | "author a
-  separate leaf + implies edge" | "supersede"
-- gray → "draw the boundary at <user's words>; encode it in both descriptions"
-- adjacent → "add a sibling edge" | "no relation"
+Offer only actions the later stages can execute. Each option is one action from
+this menu plus a `detail` saying exactly what it would do here:
 
-Encode the user's pick verbatim into the draft's `tension_resolutions`
-bookkeeping — Stage 4 reads it to place the new intent in the tree, and the
-audit reads it later as the negotiation record.
+- conflict → `supersede_existing` | `rewrite_existing` | `narrow_request` |
+  `drop_from_request`
+- overlap → `author_under_existing` | `relate_to_existing` | `rewrite_existing`
+  | `supersede_existing`
+- gray → `patch_existing` (state the boundary in the existing description; the
+  new intent states the other side) | `narrow_request`
+- adjacent → `relate_to_existing` | `narrow_request`
+- prerequisite → `author_prerequisite_here` | `author_prerequisite_first` |
+  `proceed_without_prerequisite`
+
+A patch changes an existing intent's description, obligation or edges and keeps
+its clauses; a rewrite replaces its clauses. Renaming, moving, merging or
+deleting a committed intent is NOT executable from a dialog — never offer it;
+offer `supersede_existing` instead.
+
+The runtime records the user's pick verbatim in `tension_resolutions`. Stage 4
+must act on every pick: a chosen patch or rewrite is a draft with the existing
+intent's exact id. A pick with no matching draft changes nothing on disk, and the
+runtime tells the user so before finalize.

@@ -5,7 +5,7 @@ description: Test Runner. Executes verified test files and reports per-test-inte
 tools: [Read, Bash]
 memory: bead
 skills: [dusk/test-runner/vitest-invocation]
-model: claude-sonnet-4-6
+model: claude-sonnet-5-6
 ---
 # Dusk Test Runner
 

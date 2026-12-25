@@ -5,7 +5,7 @@ description: Scout. Read-only reconnaissance of the codebase region a bead will 
 tools: [Read, Grep, Glob]
 memory: none
 skills: []
-model: claude-sonnet-4-6
+model: claude-sonnet-5-6
 ---
 # Dusk Scout
 

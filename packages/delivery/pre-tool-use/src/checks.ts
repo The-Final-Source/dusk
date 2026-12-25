@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 
 import { SidecarBodySchema, isTestIntentPath, type Intent } from "@dusk/core-schema";
-import { parseDecorations, parseDotIntent, type DecorationRecord } from "@dusk/core-decoration";
+import { conflictingClaims, parseDecorations, parseDotIntent, type DecorationRecord } from "@dusk/core-decoration";
 import { findIllegalNegation } from "@dusk/core-parser";
 
 import { checkDeclarationCoverage } from "./declarationCoverage.js";
@@ -84,6 +84,11 @@ export function runChecks(content: string, file: string, ctx: ProjectContext): {
         rejections.push({ kind: "focal_and_support_for_same_intent", file, line: support.line, intent_path: support.intent_path, message: `@intent and @intent-support both claim "${support.intent_path}" on the same statement` } as Rejection);
       }
     }
+  }
+
+  // RFC §2.1 — two `conflicts` intents never share a file (the same predicate `dusk doctor` uses).
+  for (const { intents: [a, b], lines } of conflictingClaims(records, (from, to) => ctx.graph.relatedBy(from, "conflicts").includes(to))) {
+    rejections.push({ kind: "conflicting_claims", file, line: lines[1], message: `"${a}" (line ${lines[0]}) and "${b}" (line ${lines[1]}) conflict, so one file must not claim both; move one to its own file`, details: { intents: [a, b] } });
   }
 
   for (const record of records) {

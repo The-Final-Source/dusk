@@ -5,7 +5,7 @@ description: Root Orchestrator. Owns the session; dispatches beads and merges re
 tools: [Read, Task]
 memory: session
 skills: []
-model: claude-sonnet-4-6
+model: claude-sonnet-5-6
 ---
 # Dusk Root Orchestrator
 

@@ -5,7 +5,7 @@ description: Conflict Resolver. Resolves merge conflicts on decorated code.
 tools: [Read, Edit]
 memory: none
 skills: [dusk/conflict-resolver/decorator-aware-merge]
-model: claude-sonnet-4-6
+model: claude-sonnet-5-6
 ---
 # Dusk Conflict Resolver
 

@@ -5,7 +5,7 @@ description: Bead Orchestrator. Drives one bead's short/long cycle and routing d
 tools: [Read, Task]
 memory: bead
 skills: []
-model: claude-sonnet-4-6
+model: claude-sonnet-5-6
 ---
 # Dusk Bead Orchestrator
 

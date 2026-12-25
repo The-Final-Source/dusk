@@ -20,7 +20,7 @@ const HELP = `dusk — Intent Architecture CLI
 
 Usage:
   dusk init                   Scaffold .ia/* + .claude/*, install the PreToolUse gate, register the MCP server
-  dusk validate               Validate all intents (reports file:line on failure)
+  dusk validate [scope]       Validate all intents, or one scope (reports file:line on failure)
   dusk verify <path|scope>    Run the Verifier procedure read-only; print per-triple verdicts
   dusk inspect <intent-path>  Hierarchical satisfaction, claim lists, test children, low-confidence supports
   dusk roles                  List the nine installed role files (memory, model, skill count)
@@ -80,7 +80,7 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
       return result.ok ? 0 : 1;
     }
     case "validate": {
-      if (wantsHelp(rest)) return process.stdout.write("dusk validate — validate all intents under .ia/intents\n"), 0;
+      if (wantsHelp(rest)) return process.stdout.write("dusk validate [scope]\n  Validate every intent, or only those under [scope]. Reports file:line for each problem.\n  Example: dusk validate api/pagination\n"), 0;
       const result = validateIntents(root, rest[0]);
       if (result.ok) {
         process.stdout.write(`validate: ${result.count} intents OK\n`);

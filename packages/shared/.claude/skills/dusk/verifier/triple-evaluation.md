@@ -5,9 +5,10 @@ name: triple-evaluation
 # Evaluating a triple against code
 
 Judge the affirmative question *"does &lt;subject&gt; &lt;predicate&gt;
-&lt;object&gt; hold?"* against the focal evidence only.
+&lt;object&gt; hold?"* against the focal evidence, read together
+with its supports.
 
-1. Bind `subject` to the focal claimant line(s).
+1. Bind `subject` to the focal region(s).
 2. Decide whether the `predicate`/`object` relation is realized by that code.
 3. Check cardinality against `quantifier` within `scope` (count occurrences;
    never infer count from prose).

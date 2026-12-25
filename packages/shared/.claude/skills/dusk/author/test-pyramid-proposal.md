@@ -4,22 +4,31 @@ name: test-pyramid-proposal
 
 # Test-pyramid proposal
 
-Every IMPLEMENTATION intent drafted at Stage 4 gets a pyramid proposal: offer
-`<intent>/unit-tests`, `<intent>/integration-tests`, and `<intent>/e2e-tests`
-children and let the user pick the subset that fits. The pick is a REAL
-branching decision — never draft all three by default, and never skip the
-question. A pure-leaf utility usually warrants {unit} only; a service boundary
-usually warrants {unit, integration}; a user-facing flow adds e2e.
+Every IMPLEMENTATION intent drafted at Stage 4 gets a pyramid proposal:
+`<intent>/unit-tests`, `<intent>/integration-tests`, and `<intent>/e2e-tests`.
+The RUNTIME asks for the pick and derives the children; you never draft them and
+never ask for layers yourself. ONE pick applies to every implementation intent in
+the dialog, and the user can leave some out ("unit and integration, except
+`api/health`"). An intent added by a later revision re-opens the pick for that
+intent alone.
+
+What you contribute is advice, in one sentence of your summary, when it helps the
+pick: a pure-leaf utility usually warrants {unit} only; a service boundary usually
+warrants {unit, integration}; a user-facing flow adds e2e.
 
 ## When NOT to propose
 
 - The drafted intent IS a test-pyramid child (its last path segment is a test
   suffix) — children don't get grandchildren.
+- The draft patches an existing intent (no clauses of its own to cover).
 - The drafted intent is a pure `compose: implies` policy with no directly
   claimable implementation surface — coverage comes from the consequent's
   owning intents instead.
 
-## Deriving canonical `covers-X` triples
+## How the runtime derives canonical `covers-X` triples
+
+When you revise an implementation intent's triples, its picked children are
+re-derived; removing or renaming it takes them along.
 
 Each child's triples mirror the parent's clauses one-to-one: for every parent
 triple `<t>`, the child gets a triple `covers-<t.id>` asserting the layer
