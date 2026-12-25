@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AuditThresholdsSchema } from "@dusk/core-schema";
+import { AuditThresholdsSchema, DEFAULT_MODEL } from "@dusk/core-schema";
 import { claudeCodeAvailable, claudeCodeModelClient } from "@dusk/runtime-verifier";
 import { systemClock } from "@dusk/test-harness";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -24,7 +24,7 @@ import { realFixtureVerifierCall } from "./realAuditCall.js";
  * on-demand only, never per-PR.
  */
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? DEFAULT_MODEL;
 const N = 10;
 const TIMEOUT = 4 * 60 * 60 * 1000;
 

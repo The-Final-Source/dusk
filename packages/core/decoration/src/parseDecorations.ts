@@ -1,3 +1,4 @@
+import { maskNonCode } from "./codeScanner.js";
 import type { DecorationMarker, DecorationRecord, DecorationScope, IgnoreClause, SupportTriple } from "./types.js";
 
 const MARKER_RE = /^\s*\/\/\s*@intent(-support|-test-file|-test|-file|-ignore)?(?=\s|$)\s*(.*)$/;
@@ -55,12 +56,13 @@ function parseRest(marker: DecorationMarker, rest: string): RestFields | null {
 
 const DECLARATION_RE = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|enum|type|interface)\s+([A-Za-z0-9_$]+)/;
 
-function resolveScope(marker: DecorationMarker, lines: string[], index: number): { scope: DecorationScope; declaration_name: string | null } {
+function resolveScope(marker: DecorationMarker, lines: string[], masked: string[], index: number): { scope: DecorationScope; declaration_name: string | null } {
   if (marker === "intent-file" || marker === "intent-test-file") return { scope: "file", declaration_name: null };
   for (let j = index + 1; j < lines.length; j += 1) {
-    const line = lines[j].trim();
-    if (line === "" || line.startsWith("//")) continue;
-    const declaration = line.match(DECLARATION_RE);
+    // Skip blanks and comments, block comments included: a JSDoc between the
+    // decorator and its function must not hide the declaration.
+    if (masked[j].trim() === "") continue;
+    const declaration = lines[j].trim().match(DECLARATION_RE);
     if (declaration) return { scope: "declaration", declaration_name: declaration[1] };
     return { scope: "statement", declaration_name: null };
   }
@@ -70,6 +72,7 @@ function resolveScope(marker: DecorationMarker, lines: string[], index: number):
 /** Parse all decoration markers out of a TypeScript source into structured records. */
 export function parseDecorations(source: string, file: string): DecorationRecord[] {
   const lines = source.split(/\r?\n/);
+  const masked = maskNonCode(source).split(/\r?\n/);
   const records: DecorationRecord[] = [];
   for (let i = 0; i < lines.length; i += 1) {
     const matched = lines[i].match(MARKER_RE);
@@ -77,7 +80,7 @@ export function parseDecorations(source: string, file: string): DecorationRecord
     const marker = suffixToMarker(matched[1]);
     const rest = parseRest(marker, matched[2]);
     if (!rest) continue;
-    const { scope, declaration_name } = resolveScope(marker, lines, i);
+    const { scope, declaration_name } = resolveScope(marker, lines, masked, i);
     records.push({ file, line: i + 1, scope, declaration_name, marker, ...rest, anchor: null, verify: "semantic" });
   }
   return records;

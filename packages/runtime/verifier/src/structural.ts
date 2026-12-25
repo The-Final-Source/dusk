@@ -3,7 +3,7 @@ import { computeSidecarCoverage, parseFileIntentSidecar } from "@dusk/core-decor
 import { duskError, type ComposeRule, type FocalVerdict, type Intent, type PerTripleVerdict, type RuntimeResult, type Verdict } from "@dusk/core-schema";
 
 import { aggregateDecision } from "./composeAgg.js";
-import { evaluateAntecedent, resolveUnit } from "./antecedent.js";
+import { gateAntecedent, unclaimedAntecedentRationale } from "./antecedent.js";
 
 /**
  * The structural (mechanical) Verifier — RFC App. D.29. A triple whose focal
@@ -89,9 +89,28 @@ export function structuralVerdict(intentPath: string, deps: StructuralDeps): Run
   // structural), so this is correct on the structural channel too (D.31/G7).
   let antecedentHeld: boolean | undefined;
   if (intent.compose === "implies") {
-    const unit = resolveUnit(intentPath, deps.index);
-    if (!unit.success) return unit;
-    antecedentHeld = evaluateAntecedent(intent, unit.value, deps.index).held;
+    const gate = gateAntecedent(intent, deps.index);
+    if (gate.kind === "unclaimed") {
+      const rationale = unclaimedAntecedentRationale(intentPath);
+      return {
+        success: true,
+        value: {
+          intent_path: intentPath,
+          decision: "reject",
+          per_triple: triples.map((t) => ({
+            triple_id: t.id,
+            focal_verdict: "fail" as const,
+            channel: "mechanical" as const,
+            support_quality: "ok" as const,
+            polarity: t.polarity,
+            evidence: { support_claims: [] },
+            rationale,
+          })),
+          aggregate_rationale: rationale,
+        },
+      };
+    }
+    antecedentHeld = gate.kind === "held";
     if (!antecedentHeld) {
       return {
         success: true,

@@ -142,6 +142,50 @@ function betaHelper(prefix: string): string {
   });
 });
 
+describe("callees resolve however the code is laid out", () => {
+  const beta = "// @intent demo/beta [t]\nexport function remote(): string {\n  return 'b';\n}\n";
+  const erosions = (files: Record<string, string>) => analyze(files).findings.map((f) => `${f.file}:${f.line} ${f.intents_involved.join()}`);
+
+  it("a multi-line signature does not hide the body", () => {
+    const src = 'import { remote } from "./util.js";\n// @intent demo/alpha [t]\nexport async function caller(\n  a: string,\n): Promise<{ b: string }> {\n  return remote();\n}\n';
+    expect(erosions({ "src.ts": src, "util.ts": beta })).toEqual(["src.ts:6 demo/beta"]);
+  });
+
+  it.each([
+    ["a multi-line import", 'import {\n  other, // x\n  remote,\n} from "./util.js";', "remote()", 9],
+    ["an aliased import", 'import { remote as r } from "./util.js";', "r()", 6],
+    ["a namespace import", 'import * as util from "./util.js";', "util.remote()", 6],
+    ["a barrel", 'import { viaBarrel } from "./barrel.js";', "viaBarrel()", 6],
+    ["a star barrel", 'import { remote } from "./star.js";', "remote()", 6],
+    ["a generic call", 'import { remote } from "./util.js";', "remote<Map<string, number>>()", 6],
+  ])("%s", (_name, importLine, call, line) => {
+    const src = `${importLine}\n// @intent demo/alpha [t]\nexport const caller = async (\n  a: string,\n): Promise<string> =>\n  ${call};\n`;
+    const files = {
+      "src.ts": src,
+      "util.ts": beta,
+      "barrel.ts": 'export {\n  remote as viaBarrel,\n} from "./util.js";\n',
+      "star.ts": 'export * from "./util.js";\n',
+    };
+    expect(erosions(files)).toEqual([`src.ts:${line} demo/beta`]);
+  });
+
+  it("a one-line function is analysed too; calls named in strings and comments are not calls", () => {
+    const src = 'import { remote } from "./util.js";\n// @intent demo/alpha [t]\nexport const a = () => remote();\n// @intent demo/alpha [t]\nexport const b = () => "remote()"; // remote()\n';
+    expect(erosions({ "src.ts": src, "util.ts": beta })).toEqual(["src.ts:3 demo/beta"]);
+  });
+});
+
+describe("strict mode tells a project gap from a call it cannot see into", () => {
+  it("library, method and built-in calls are unresolved_callee (info); only project declarations are undecorated_callee", () => {
+    const src = 'import { eq } from "drizzle-orm";\nimport { wrapped } from "./w.js";\n// @intent demo/alpha [t]\nexport function caller(db: Db) {\n  wrapped();\n  return db.select(eq(1, String(2)));\n}\n';
+    const { findings } = analyze({ "src.ts": src, "w.ts": "export const wrapped = withAuth(() => 1);\n" }, "strict-unknowns");
+    const callees = (cls: string) => findings.filter((f) => f.class === cls).map((f) => f.suggestion.match(/^callee (\S+)/)![1]).sort();
+    expect(callees("undecorated_callee")).toEqual(["wrapped"]);
+    expect(callees("unresolved_callee")).toEqual(["String", "eq", "select"]);
+    expect(findings.every((f) => f.severity === "info")).toBe(true);
+  });
+});
+
 describe("the density baseline (6.4)", () => {
   it("counts decorated vs undecorated units per file", () => {
     const { density_baseline } = analyze({ "src.ts": erodingSource });

@@ -5,3 +5,6 @@ export * from "./parseFileIntentSidecar.js";
 export * from "./coverage.js";
 export * from "./ignore.js";
 export * from "./scan.js";
+export * from "./codeScanner.js";
+export * from "./codeRegions.js";
+export * from "./conflictingClaims.js";

@@ -1,6 +1,6 @@
 import { parseDecorations } from "@dusk/core-decoration";
 import { buildDerivedIndex } from "@dusk/core-index";
-import { IntentSchema, type Intent, type Verdict } from "@dusk/core-schema";
+import { DEFAULT_MODEL, IntentSchema, type Intent, type Verdict } from "@dusk/core-schema";
 import { loadWorkedExample } from "@dusk/fixtures";
 import { describe, expect, test } from "vitest";
 
@@ -18,7 +18,7 @@ import { DEFAULT_VERIFIER_SYSTEM_PROMPT, verifyIntent } from "./procedure.js";
 // (DUSK_RUN_CORRECTNESS=1) and only when the Claude Code CLI is present. The
 // default `pnpm test` stays deterministic + offline.
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? DEFAULT_MODEL;
 const N = 3;
 const THRESHOLD = 2;
 
