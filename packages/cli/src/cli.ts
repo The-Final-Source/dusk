@@ -9,6 +9,7 @@ import { runVerify } from "./verify.js";
 import { cleanupWorktreesCommand, gcCheckpointsCommand, gcDialogsCommand } from "./doctorP3.js";
 import { BENCHMARK_HELP, runBenchmarkCli } from "./benchmark.js";
 import { runStaticAnalysis } from "./doctorStaticAnalysis.js";
+import { AUDIT_HELP, runAuditCli } from "./audit.js";
 import { runImplementCli } from "./implement.js";
 import { AUTHOR_HELP, runAuthorCli } from "./author.js";
 import { MCP_HELP, runMcpServer } from "./mcp.js";
@@ -28,6 +29,7 @@ Usage:
   dusk author <request>       Open an intent-authoring dialog (mirror of dusk_author_*); --continue / --finalize
   dusk mcp                    Serve the dusk_* tools over stdio for an MCP host (Claude Code, etc.)
   dusk benchmark              Run the seeded-violations benchmark / fresh-Verifier audit / dogfood evaluation
+  dusk audit --poc <root>     Audit a greenfield POC built through Dusk; exits 1 when any hard gate fails
   dusk doctor --check-hook    Verify the gate is installed (--repair to fix)
   dusk doctor --static-analysis [--strict-unknowns] [path]   Decoration-erosion (S ⊄ D) drift report
   dusk doctor --cleanup-worktrees | --gc-implement-checkpoints | --gc-dialogs   Reap stale runtime state
@@ -146,6 +148,15 @@ async function run(command: string | undefined, rest: string[]): Promise<number>
     case "benchmark": {
       if (wantsHelp(rest)) return process.stdout.write(BENCHMARK_HELP), 0;
       const result = await runBenchmarkCli(root, rest);
+      process.stdout.write(result.text);
+      return result.ok ? 0 : 1;
+    }
+    case "audit": {
+      if (wantsHelp(rest) || rest.length === 0) {
+        process.stdout.write(AUDIT_HELP);
+        return rest.length === 0 && !wantsHelp(rest) ? 1 : 0;
+      }
+      const result = runAuditCli(rest);
       process.stdout.write(result.text);
       return result.ok ? 0 : 1;
     }
