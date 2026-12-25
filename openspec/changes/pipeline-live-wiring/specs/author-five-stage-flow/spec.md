@@ -68,6 +68,15 @@ The nine Author skills `dusk/author/{polarity-decision, typed-relates-to, implie
 
 ## ADDED Requirements
 
+### Requirement: Stage-2 discovery gives the Author the most relevant intents
+
+Discovery SHALL rank every intent that shares a framing keyword with the request, counting a keyword for more the fewer intents contain it, and SHALL hand the Author the full content of the best-ranked ones. Directory order SHALL NOT decide which intents the Author sees.
+
+#### Scenario: A distinctive match outranks common ones
+
+- **WHEN** twelve intents share only a common word with the request and one later in the tree alone shares a rare word
+- **THEN** that one is ranked first and is always included
+
 ### Requirement: The runtime owns every statement about dialog state
 
 Statements about what is drafted, what a turn changed, whether anything is written, and what to do next SHALL be composed by the runtime from `DialogState`, never taken from model prose. Every Stage-4 reply SHALL list the drafted set and say that nothing is written yet; a revision reply SHALL state the actual difference in the set, including "nothing" when the model only claimed a change. Sentences in model prose that assert a commit SHALL be removed. The finalize-ready reply SHALL be `{ finalize_ready: true, stage: 5, message }`, where `message` says that nothing has been written, lists the file changes finalize will make, and names the finalize call. Only the result of a successful finalize SHALL report intents as written.

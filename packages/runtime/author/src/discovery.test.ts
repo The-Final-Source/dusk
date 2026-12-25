@@ -44,4 +44,12 @@ describe("discovery helpers (unchanged)", () => {
     const candidates = discoverTensionCandidates(repo.dir, ".ia/intents", "pagination cursor");
     expect(candidates.map((c) => c.path)).toContain("api/pagination");
   });
+
+  test("the best matches win, not the first ones in directory order", () => {
+    for (let i = 0; i < 12; i += 1) repo.write(`.ia/intents/a/n${i}/intent.yaml`, intentYaml(`a/n${i}/notification`));
+    repo.write(".ia/intents/z/idempotency/intent.yaml", intentYaml("z/idempotency"));
+    const candidates = discoverTensionCandidates(repo.dir, ".ia/intents", "notification with idempotency", 3);
+    expect(candidates).toHaveLength(3);
+    expect(candidates[0]).toMatchObject({ path: "z/idempotency", excerpt: "id: z/idempotency" });
+  });
 });

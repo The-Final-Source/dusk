@@ -65,24 +65,33 @@ export function intentTreeCensus(rootDir: string, intentsDir: string): IntentCen
   return { intent_paths: paths.sort(), is_empty: paths.length === 0 };
 }
 
-/** Grep the intent tree for keyword matches; returns up to `cap` candidates with excerpts. */
-export function discoverTensionCandidates(rootDir: string, intentsDir: string, request: string, cap = 8): TensionCandidate[] {
+/** How many candidates travel to the model with their full content. */
+export const MAX_TENSION_CANDIDATES = 24;
+
+/**
+ * Grep the intent tree for keyword matches; returns the `cap` BEST candidates with
+ * excerpts, best first. A keyword counts for more the fewer intents contain it, so
+ * a word the whole tree shares ("notification") cannot crowd out the intent that
+ * alone shares "idempotency" with the request.
+ */
+export function discoverTensionCandidates(rootDir: string, intentsDir: string, request: string, cap = MAX_TENSION_CANDIDATES): TensionCandidate[] {
   const root = join(rootDir, intentsDir);
   if (!existsSync(root)) return [];
   const keywords = framingKeywords(request);
-  if (keywords.length === 0) return [];
 
-  const out: TensionCandidate[] = [];
-  for (const file of walkIntentFiles(root)) {
+  const matches = [...walkIntentFiles(root)].flatMap((file) => {
     const text = readFileSync(file, "utf8");
     const lower = text.toLowerCase();
     const hits = keywords.filter((k) => lower.includes(k));
-    if (hits.length === 0) continue;
-    const lines = text.split("\n");
-    const firstHitLine = lines.find((line) => keywords.some((k) => line.toLowerCase().includes(k))) ?? lines[0];
-    const intentPath = relative(root, file).replace(/\/intent\.yaml$/, "");
-    out.push({ path: intentPath, excerpt: firstHitLine.trim() });
-    if (out.length >= cap) break;
-  }
-  return out;
+    return hits.length > 0 ? [{ path: relative(root, file).replace(/\/intent\.yaml$/, ""), text, hits }] : [];
+  });
+  const spread = new Map<string, number>();
+  for (const { hits } of matches) for (const k of hits) spread.set(k, (spread.get(k) ?? 0) + 1);
+  const score = (hits: string[]): number => hits.reduce((sum, k) => sum + 1 / spread.get(k)!, 0);
+  const rarest = (hits: string[]): string => hits.reduce((a, b) => (spread.get(b)! < spread.get(a)! ? b : a));
+
+  return matches
+    .sort((a, b) => score(b.hits) - score(a.hits) || (a.path < b.path ? -1 : 1))
+    .slice(0, cap)
+    .map(({ path, text, hits }) => ({ path, excerpt: text.split("\n").find((line) => line.toLowerCase().includes(rarest(hits)))!.trim() }));
 }
