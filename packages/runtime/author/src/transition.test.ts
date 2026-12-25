@@ -1,7 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { buildDialogState } from "@dusk/test-harness";
 
-import { classifyUserResponse, isExplicitLayerDecline, parseLayersFromText, pyramidChild, transition } from "./transition.js";
+import { classifyUserResponse } from "./classify.js";
+import { pyramidChild } from "./drafts.js";
+import { isExplicitLayerDecline, parseLayersFromText } from "./layerPick.js";
+import { transition } from "./transition.js";
 
 /**
  * 3.1 — the pure transition function in isolation (unit-only; no LLM, no fs).
@@ -63,7 +66,7 @@ describe("3.1 — pure transition", () => {
     if (outcome.kind !== "ask") return;
     expect(outcome.question).toMatchObject({ type: "stage45_bounce" });
     if (outcome.question.type !== "stage45_bounce") return;
-    expect(outcome.question.violation.skill_hint).toBe("polarity-decision");
+    expect(outcome.question.violations[0].skill_hint).toBe("polarity-decision");
     // The offending triple is preserved for revision.
     expect(nextState.intents_drafted[0].triples?.[0].predicate).toBe("does not use");
   });
@@ -114,7 +117,7 @@ describe("3.1 — pure transition", () => {
       ],
     });
     const { nextState, outcome } = transition(state, { kind: "pick_pyramid_layers", text: "wait, change the description first", at });
-    expect(outcome).toMatchObject({ kind: "ask", stage: 4, question: { type: "pyramid_pick_retry" } });
+    expect(outcome).toMatchObject({ kind: "ask", stage: 4, question: { type: "pyramid_pick", reason: "no test-pyramid layer is named" } });
     // The pick is NOT consumed — the pyramid question remains pending.
     expect(nextState.intents_drafted.find((d) => d.id === "api/widget")?.pyramid_picked).toBeUndefined();
 

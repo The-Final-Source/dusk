@@ -138,6 +138,23 @@ describe("2.4 — concurrent writes serialize via the per-dialog advisory lock",
   });
 });
 
+describe("free text cannot corrupt the state file", () => {
+  test("code fences in a draft and a quoted turn heading survive a round trip", () => {
+    const repo = createTempRepo({ git: false });
+    const fenced = "Practice:\n\n```yaml\nid: x\n```\n\n## Transcript\n\ndone";
+    const state = buildDialogState({
+      intents_drafted: [{ practice_scaffold: fenced }, { id: "api/a", description: fenced }],
+      transcript: [
+        { role: "author", content: fenced, stage: 3, at: "2026-06-10T12:00:00.000Z" },
+        { role: "user", content: "see\n## Turn 1\n\nabove", stage: 3, at: "2026-06-10T12:00:01.000Z" },
+      ],
+    });
+    writeDialogState(repo.dir, state);
+    expect(readDialogState(repo.dir, state.dialog_id)).toEqual({ success: true, value: state });
+    repo.cleanup();
+  });
+});
+
 describe("2.6 — 24h GC reaps stale dialogs, preserves fresh ones (P4-T10)", () => {
   test("a 30h-old dialog is reaped; a 1h-old one survives", () => {
     const repo = createTempRepo({ git: false });

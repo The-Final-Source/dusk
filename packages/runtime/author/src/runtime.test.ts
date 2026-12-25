@@ -1,8 +1,9 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { describe, expect, test } from "vitest";
-import type { DraftIntent, ScriptedAuthorResponse } from "@dusk/core-schema";
+import { AuthorFinalizeRecordSchema, authorFinalizeRecordsPath, type DraftIntent, type ScriptedAuthorResponse } from "@dusk/core-schema";
 import { readIntentFile } from "@dusk/core-parser";
 import { buildDialogState, createTempRepo, makeScriptedAuthorGenerator, manualClock, readDialogTail, type TempRepo } from "@dusk/test-harness";
 
@@ -68,7 +69,7 @@ async function driveToFinalizeReady(repo: TempRepo, script: ScriptedAuthorRespon
   const confirmDraft = await runtime.continue({ dialog_id: id, response: "confirm" });
   expect(confirmDraft.success).toBe(true);
   if (!confirmDraft.success) throw new Error("confirm failed");
-  expect(confirmDraft.value).toEqual({ finalize_ready: true });
+  expect(confirmDraft.value).toMatchObject({ finalize_ready: true, stage: 5 });
   return { runtime, id };
 }
 
@@ -110,7 +111,7 @@ describe("3.x — scripted full flow advances through every stage (P4-T1)", () =
     const persisted = await runtime.continue({ dialog_id: id, response: "confirm" });
     expect(persisted.success).toBe(true);
     if (!persisted.success) return;
-    expect(persisted.value).toEqual({ finalize_ready: true });
+    expect(persisted.value).toMatchObject({ finalize_ready: true, stage: 5 });
 
     const finalized = await runtime.finalize({ dialog_id: id });
     if (!finalized.success) throw new Error("finalize failed");
@@ -289,7 +290,7 @@ describe("3.6 — Stage 4.5 bounces with typed skill hints", () => {
     expect(revised.success).toBe(true);
     const done = await runtime.continue({ dialog_id: id, response: "confirm" });
     if (!done.success) throw new Error("confirm failed");
-    expect(done.value).toEqual({ finalize_ready: true });
+    expect(done.value).toMatchObject({ finalize_ready: true, stage: 5 });
 
     const finalized = await runtime.finalize({ dialog_id: id });
     expect(finalized.success).toBe(true);
@@ -303,53 +304,81 @@ describe("3.6 — Stage 4.5 bounces with typed skill hints", () => {
 });
 
 describe("3.9 — typed relates_to emission + reciprocal proposal (P4-T6)", () => {
-  test("an implies edge surfaces a reciprocal proposal; confirmation adds the reciprocal draft; no refines anywhere", async () => {
-    const repo = createTempRepo({ git: false });
-    const withImplies: DraftIntent = {
-      ...IMPL_DRAFT,
-      relates_to: [{ kind: "implies", target: "api/idempotency-on-writes" }],
-    };
-    const reciprocal: DraftIntent = {
-      id: "api/idempotency-on-writes",
-      description: "Write endpoints validate idempotency.",
-      obligation: "must",
-      triples: [{ id: "c1", subject: "the endpoint", predicate: "validate", object: "an idempotency key", polarity: "positive" }],
-      relates_to: [{ kind: "sibling", target: IMPL_DRAFT.id! }],
-    };
-    const script: ScriptedAuthorResponse[] = [
-      { expectStage: 1, question: "Framing?" },
-      { expectStage: 2, question: "Tensions?", tensions: [] },
-      { expectStage: 3, question: "Practice?", practiceProposal: "p" },
-      { expectStage: 4, question: "Drafted with an implies edge. Layers?", draftPatch: withImplies },
-      { expectStage: 4, question: "Added the reciprocal sibling edge on the target.", draftPatch: reciprocal },
-    ];
+  const withImplies: DraftIntent = { ...IMPL_DRAFT, relates_to: [{ kind: "implies", target: "api/idempotency-on-writes" }] };
+  const IDEMPOTENCY_YAML = `schema_version: 2
+id: api/idempotency-on-writes
+description: Write endpoints validate idempotency.
+obligation: must
+compose: all
+triples:
+  - id: c1
+    subject: the endpoint
+    predicate: validate
+    object: an idempotency key
+`;
+  const script: ScriptedAuthorResponse[] = [
+    { expectStage: 1, question: "Framing?" },
+    { expectStage: 2, question: "Tensions?", tensions: [] },
+    { expectStage: 3, question: "Practice?", practiceProposal: "p" },
+    { expectStage: 4, question: "Drafted with an implies edge.", draftPatch: withImplies },
+  ];
+  const driveToLayers = async (repo: TempRepo) => {
     const runtime = makeRuntime(repo, script);
     const started = await runtime.start({ request: "cursor encoding implies idempotency" });
     if (!started.success) throw new Error("start failed");
     const id = started.value.dialog_id;
     await runtime.continue({ dialog_id: id, response: "yes" });
     await runtime.continue({ dialog_id: id, response: "accept" });
-
     const afterLayers = await runtime.continue({ dialog_id: id, response: "none", payload: { layers: [] } });
-    expect(afterLayers.success).toBe(true);
-    if (!afterLayers.success) return;
-    // The reciprocal proposal is the next question.
-    expect(afterLayers.value).toMatchObject({ stage: 4 });
-    if ("next_question" in afterLayers.value) {
-      expect(afterLayers.value.next_question).toContain("reciprocal");
-      expect(afterLayers.value.next_question).toContain("api/idempotency-on-writes");
-    }
+    if (!afterLayers.success || !("next_question" in afterLayers.value)) throw new Error("expected a Stage-4 question");
+    expect(afterLayers.value.stage).toBe(4);
+    return { runtime, id, question: afterLayers.value.next_question };
+  };
+
+  test("an implies edge to an existing intent surfaces a reciprocal proposal; confirmation writes the sibling edge to that file", async () => {
+    const repo = createTempRepo({ git: false, files: { ".ia/intents/api/idempotency-on-writes/intent.yaml": IDEMPOTENCY_YAML } });
+    const { runtime, id, question } = await driveToLayers(repo);
+    expect(question).toContain("reciprocal");
+    expect(question).toContain("api/idempotency-on-writes");
 
     const confirmed = await runtime.continue({ dialog_id: id, response: "yes, add it" });
     expect(confirmed.success).toBe(true);
     const done = await runtime.continue({ dialog_id: id, response: "confirm" });
     if (!done.success) throw new Error("confirm failed");
-    expect(done.value).toEqual({ finalize_ready: true });
+    expect(done.value).toMatchObject({ finalize_ready: true, stage: 5 });
+    expect(readDialogTail(repo.dir, id)?.raw).not.toContain("refines");
 
-    const tail = readDialogTail(repo.dir, id);
-    expect(tail?.raw).toContain("kind: implies");
-    expect(tail?.raw).toContain("kind: sibling");
-    expect(tail?.raw).not.toContain("refines");
+    const finalized = await runtime.finalize({ dialog_id: id });
+    if (!finalized.success) throw new Error("finalize failed");
+    expect(finalized.value.intents_updated).toEqual(["api/idempotency-on-writes"]);
+    const source = readIntentFile(`${repo.dir}/.ia/intents/${IMPL_DRAFT.id}/intent.yaml`, IMPL_DRAFT.id);
+    const target = readIntentFile(`${repo.dir}/.ia/intents/api/idempotency-on-writes/intent.yaml`, "api/idempotency-on-writes");
+    if (!source.success || !target.success) throw new Error("written files must parse");
+    expect(source.intent.relates_to).toEqual([{ kind: "implies", target: "api/idempotency-on-writes" }]);
+    expect(target.intent.relates_to).toEqual([{ kind: "sibling", target: IMPL_DRAFT.id }]);
+    expect(target.intent.triples).toHaveLength(1);
+    repo.cleanup();
+  });
+
+  test("declining leaves the target file untouched", async () => {
+    const repo = createTempRepo({ git: false, files: { ".ia/intents/api/idempotency-on-writes/intent.yaml": IDEMPOTENCY_YAML } });
+    const { runtime, id } = await driveToLayers(repo);
+    await runtime.continue({ dialog_id: id, response: "no" });
+    await runtime.continue({ dialog_id: id, response: "confirm" });
+    const finalized = await runtime.finalize({ dialog_id: id });
+    if (!finalized.success) throw new Error("finalize failed");
+    expect(finalized.value.intents_updated).toEqual([]);
+    expect(repo.read(".ia/intents/api/idempotency-on-writes/intent.yaml")).toBe(IDEMPOTENCY_YAML);
+    repo.cleanup();
+  });
+
+  test("an edge to an intent that exists nowhere is not offered a reciprocal, and is reported before finalize", async () => {
+    const repo = createTempRepo({ git: false });
+    const { runtime, id, question } = await driveToLayers(repo);
+    expect(question).not.toContain("reciprocal");
+    const done = await runtime.continue({ dialog_id: id, response: "confirm" });
+    if (!done.success || !("message" in done.value)) throw new Error("expected finalize_ready");
+    expect(done.value.message).toContain(`${IMPL_DRAFT.id} implies api/idempotency-on-writes`);
     repo.cleanup();
   });
 });
@@ -367,6 +396,7 @@ describe("3.10 — Stage-5 finalize atomicity (P4-T7)", () => {
         writeFileSync(path, content, "utf8");
       },
       rename: (from: string, to: string) => renameSync(from, to),
+      append: (path: string, content: string) => appendFileSync(path, content, "utf8"),
     };
     const runtime = makeRuntime(repo, FULL_SCRIPT, { finalizeFs: failingFs });
     const started = await runtime.start({ request: "add cursor encoding for paginated lists" });
@@ -393,7 +423,38 @@ describe("3.10 — Stage-5 finalize atomicity (P4-T7)", () => {
     ]) {
       expect(repo.exists(`.ia/intents/${path}/intent.yaml`)).toBe(false);
     }
-    // The dialog is preserved for a re-finalize.
+    // The dialog is preserved for a re-finalize, and no record claims it happened.
+    expect(repo.exists(`.ia/runtime/dialogs/${id}/state.md`)).toBe(true);
+    expect(repo.exists(".ia/observability/author-finalize.jsonl")).toBe(false);
+    repo.cleanup();
+  });
+
+  test("success appends one durable record whose hashes match the written bytes, and names the git step", async () => {
+    const repo = createTempRepo({ git: false });
+    const { runtime, id } = await driveToFinalizeReady(repo);
+    const finalized = await runtime.finalize({ dialog_id: id });
+    if (!finalized.success) throw new Error(finalized.error.message);
+    const lines = repo.read(".ia/observability/author-finalize.jsonl").trimEnd().split("\n");
+    expect(lines).toHaveLength(1);
+    const record = AuthorFinalizeRecordSchema.parse(JSON.parse(lines[0]));
+    expect(record).toMatchObject({ dialog_id: id, finalized_at: new Date(NOW).toISOString(), user_turns: 5, intents_created: finalized.value.intents_created });
+    for (const path of record.intents_created) {
+      expect(record.intent_sha256[path]).toBe(createHash("sha256").update(repo.read(`.ia/intents/${path}/intent.yaml`)).digest("hex"));
+    }
+    expect(finalized.value.message).toContain("commit these files to git");
+    repo.cleanup();
+  });
+
+  test("a failed record append surfaces, restores the tree and keeps the dialog", async () => {
+    const repo = createTempRepo({ git: false });
+    const { id } = await driveToFinalizeReady(repo);
+    const recordPath = authorFinalizeRecordsPath(repo.dir);
+    mkdirSync(recordPath, { recursive: true }); // a directory where the file belongs → EISDIR
+    const failed = await makeRuntime(repo, []).finalize({ dialog_id: id });
+    if (failed.success) throw new Error("expected a failure");
+    expect(failed.error).toMatchObject({ kind: "author_finalize_partial_failure", recoverable: true });
+    expect(failed.error.details?.reason).toContain("finalize record");
+    expect(repo.exists(".ia/intents/api/pagination/cursor-only/cursor-encode/intent.yaml")).toBe(false);
     expect(repo.exists(`.ia/runtime/dialogs/${id}/state.md`)).toBe(true);
     repo.cleanup();
   });
@@ -436,7 +497,7 @@ describe("2.3 / 2.5 — persistence on every transition + cross-restart survival
     const resumed = await restarted.continue({ dialog_id: id, response: "accept" });
     expect(resumed.success).toBe(true);
     if (!resumed.success) return;
-    expect(resumed.value).toMatchObject({ stage: 4, next_question: "Drafted post-restart." });
+    expect(resumed.value).toMatchObject({ stage: 4, next_question: expect.stringContaining("Drafted post-restart.") });
 
     const tail = readDialogTail(repo.dir, id);
     expect(tail?.frontmatter.current_stage).toBe(4);

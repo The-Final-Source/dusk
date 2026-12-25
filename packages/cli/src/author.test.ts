@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DraftIntent, ScriptedAuthorResponse } from "@dusk/core-schema";
@@ -79,12 +79,70 @@ describe("8.2 / 8.3 — --continue and --finalize mirror the MCP tools", () => {
     const ready = await runAuthorCli(repo.dir, ["--continue", dialogId, "confirm"], { runtime });
     expect(ready.ok).toBe(true);
     expect(ready.text).toContain("finalize-ready");
+    expect(ready.text).toContain("NOTHING HAS BEEN WRITTEN YET");
+    expect(ready.text).toContain(`dusk author --finalize ${dialogId}`);
+    expect(repo.exists(".ia/intents/api/widget/intent.yaml")).toBe(false);
 
     const finalized = await runAuthorCli(repo.dir, ["--finalize", dialogId], { runtime });
     expect(finalized.ok).toBe(true);
-    expect(finalized.text).toContain("api/widget");
+    expect(finalized.text).toContain("created api/widget");
     expect(repo.exists(".ia/intents/api/widget/intent.yaml")).toBe(true);
     repo.cleanup();
+  });
+});
+
+/** A `claude` executable that records each stdin and answers with the next scripted reply. */
+const FAKE_CLAUDE = `#!${process.execPath}
+const fs = require("node:fs"), path = require("node:path");
+if (process.argv.includes("--version")) { console.log("fake"); process.exit(0); }
+const calls = path.join(__dirname, "calls");
+fs.mkdirSync(calls, { recursive: true });
+const n = fs.readdirSync(calls).length;
+const prompt = fs.readFileSync(0, "utf8");
+fs.writeFileSync(path.join(calls, String(n)), prompt);
+const replies = JSON.parse(fs.readFileSync(path.join(__dirname, "replies.json"), "utf8"));
+console.log(JSON.stringify({ type: "result", result: JSON.stringify(replies[n]), usage: {} }));
+`;
+
+describe("the ambient runtime — production wiring down to the claude process", () => {
+  test("a request larger than one argv entry works, and dusk.config.yml's suffixes and intents dir apply", async () => {
+    const repo = createTempRepo({
+      git: false,
+      files: {
+        "bin/claude": FAKE_CLAUDE,
+        "bin/replies.json": JSON.stringify([
+          { question: "Framing?" },
+          { question: "None.", tensions: [] },
+          { question: "Accept?", practiceProposal: "p" },
+          { question: "Drafted.", drafts: [DRAFT, { ...DRAFT, id: "api/gadget" }] },
+        ]),
+      },
+    });
+    scaffoldProject(repo.dir);
+    writeFileSync(join(repo.dir, "dusk.config.yml"), "version: 1\nintents:\n  dir: specs/intents\ntest_pyramid:\n  suffixes: [contract-tests]\n");
+    chmodSync(join(repo.dir, "bin/claude"), 0o755);
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${join(repo.dir, "bin")}${delimiter}${originalPath}`;
+    try {
+      const run = async (...args: string[]) => {
+        const result = await runAuthorCli(repo.dir, args);
+        expect(result.ok, result.text).toBe(true);
+        return result.text;
+      };
+      const started = await run(`widgets and gadgets ${"with a long brief ".repeat(12_000)}`);
+      const id = started.match(/dlg_[0-9]{17}/)![0];
+      await run("--continue", id, "yes");
+      expect(await run("--continue", id, "accept")).toContain("contract-tests");
+      await run("--continue", id, "contract, except api/gadget");
+      await run("--continue", id, "commit");
+      await run("--finalize", id);
+      for (const path of ["api/widget", "api/widget/contract-tests", "api/gadget"]) expect(repo.exists(`specs/intents/${path}/intent.yaml`)).toBe(true);
+      expect(repo.exists("specs/intents/api/gadget/contract-tests/intent.yaml")).toBe(false);
+      expect(readdirSync(join(repo.dir, "bin/calls"))).toHaveLength(4);
+    } finally {
+      process.env.PATH = originalPath;
+      repo.cleanup();
+    }
   });
 });
 
