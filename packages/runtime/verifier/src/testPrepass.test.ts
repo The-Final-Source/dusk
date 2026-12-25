@@ -3,7 +3,7 @@ import { describe, test, expect } from "vitest";
 import { IntentSchema, type Intent } from "@dusk/core-schema";
 import { parseDecorations } from "@dusk/core-decoration";
 import { buildDerivedIndex } from "@dusk/core-index";
-import type { ModelClient } from "@dusk/runtime-verifier";
+import type { ModelClient } from "./modelClient.js";
 
 import { realTestPrepassVerdict } from "./testPrepass.js";
 
@@ -111,5 +111,59 @@ describe("realTestPrepassVerdict — positive completeness (no verdict from sile
     expect(result.success).toBe(false);
     if (result.success) throw new Error("expected no_verdict");
     expect(result.error.kind).toBe("infrastructure_no_verdict");
+  });
+});
+
+// RFC §3.4.1 — the livelock detector keys on the offending slot.
+describe("realTestPrepassVerdict — offending slot, usage, implies consequents", () => {
+  const intentPath = "app/notifications/unit-tests";
+  const run = async (intent: Intent, text: string) => {
+    const records = parseDecorations(`// @intent-test-file ${intentPath}\nexport const t = 1;\n`, "x.test.ts");
+    const intents = new Map([[intentPath, intent]]);
+    const usages: unknown[] = [];
+    const prompts: string[] = [];
+    const usage = { model: "m", promptTokens: 9, completionTokens: 1, costUsd: 0.01, latencyMs: 0 };
+    const result = await realTestPrepassVerdict(intentPath, {
+      index: buildDerivedIndex(records, intents),
+      intents,
+      readFile: () => "x",
+      onUsage: (u) => void usages.push(u),
+      modelClient: { complete: async ({ user }) => (prompts.push(user), { text, usage }) },
+    });
+    return { result, usages, prompts };
+  };
+  const answer = (verifies: boolean, slot: unknown): string =>
+    JSON.stringify({ triples: [{ triple_id: "a", genuinely_verifies: verifies, offending_slot: slot, rationale: "why" }] });
+
+  test.each(["subject", "predicate", "object"])("a failing triple's rationale is prefixed with [%s]", async (slot) => {
+    const { result } = await run(mkIntent(intentPath), answer(false, slot));
+    expect(result.success && result.value.per_triple[0].rationale).toBe(`[${slot}] why`);
+  });
+
+  test("a slot the model invents or omits is not guessed; a passing triple carries none", async () => {
+    for (const text of [answer(false, "verb"), answer(false, undefined), answer(true, "object")]) {
+      const { result } = await run(mkIntent(intentPath), text);
+      expect(result.success && result.value.per_triple[0].rationale).toBe("why");
+    }
+  });
+
+  test("usage is reported even when the answer is unusable", async () => {
+    const { result, usages } = await run(mkIntent(intentPath), "not json");
+    expect(result.success).toBe(false);
+    expect(usages).toHaveLength(1);
+  });
+
+  test("an `implies` test intent is judged on its consequents, never vacuously accepted", async () => {
+    const implies = IntentSchema.parse({
+      id: intentPath,
+      description: "d",
+      obligation: "must",
+      compose: "implies",
+      antecedent: [{ id: "w", subject: "the endpoint", predicate: "is decorated with", object: "api/write" }],
+      consequent: [{ id: "a", subject: "s", predicate: "p", object: "o" }],
+    });
+    const { result, prompts } = await run(implies, answer(false, "object"));
+    expect(prompts[0]).toContain("- a: s p o");
+    expect(result.success && result.value.decision).toBe("reject");
   });
 });

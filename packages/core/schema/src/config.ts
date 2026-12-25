@@ -55,7 +55,7 @@ export const DuskConfigSchema = z
 
 export type DuskConfig = z.infer<typeof DuskConfigSchema>;
 
-export const DEFAULT_MODEL = "claude-sonnet-4-6";
+export const DEFAULT_MODEL = "claude-sonnet-5-6";
 export const DEFAULT_VERIFIER_EVIDENCE_MAX_LINES = 200;
 
 export function defaultModel(config: DuskConfig): string {

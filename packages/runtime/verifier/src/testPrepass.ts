@@ -1,6 +1,8 @@
 import type { DerivedIndex } from "@dusk/core-index";
 import { duskError, noVerdictError, type Intent, type RuntimeResult, type Verdict, type VerifierFactory } from "@dusk/core-schema";
-import type { ModelClient } from "@dusk/runtime-verifier";
+import { z } from "zod";
+
+import type { ModelClient, ModelUsage } from "./modelClient.js";
 
 /**
  * The REAL Stage-1 test-body pre-pass (RFC §3.4 two-stage test satisfaction) —
@@ -20,14 +22,29 @@ export const TEST_PREPASS_SYSTEM_PROMPT =
   "no-throw-only checks, swallowed failures, mirror re-implementations of the unit, empty suites, and assertions " +
   "behind unreachable guards do NOT genuinely verify. Answer only with the requested JSON.";
 
-type PrepassAnswer = { triples: Array<{ triple_id: string; genuinely_verifies: boolean; rationale: string }> };
+/** The triple slot a non-verifying test gets wrong (RFC §3.4.1 — the livelock detector keys on it). */
+export const PREPASS_SLOTS = ["subject", "predicate", "object"] as const;
+
+const PrepassAnswerSchema = z.object({
+  triples: z.array(
+    z.object({
+      triple_id: z.string(),
+      genuinely_verifies: z.boolean(),
+      // A slot the model omits or invents is dropped, never guessed: the verdict
+      // itself is still usable, only the livelock hint is absent.
+      offending_slot: z.enum(PREPASS_SLOTS).nullish().catch(null),
+      rationale: z.string().default(""),
+    }),
+  ),
+});
+type PrepassAnswer = z.infer<typeof PrepassAnswerSchema>;
 
 function parseAnswer(text: string): PrepassAnswer | null {
   const match = text.match(/\{[\s\S]*\}/);
   if (!match) return null;
   try {
-    const parsed = JSON.parse(match[0]) as PrepassAnswer;
-    return Array.isArray(parsed.triples) ? parsed : null;
+    const parsed = PrepassAnswerSchema.safeParse(JSON.parse(match[0]));
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
@@ -38,6 +55,7 @@ export type TestPrepassDeps = {
   intents: Map<string, Intent>;
   readFile: (file: string) => string;
   modelClient: ModelClient;
+  onUsage?: (usage: ModelUsage) => void;
 };
 
 /** Run the pre-pass for one test intent: every claimed test file's body is judged against the intent's triples. */
@@ -65,7 +83,7 @@ export async function realTestPrepassVerdict(intentPath: string, deps: TestPrepa
     };
   }
   const files = [...new Set(claims.map((c) => c.file))].sort();
-  const triples = intent.triples ?? [];
+  const triples = intent.compose === "implies" ? (intent.consequent ?? []) : (intent.triples ?? []);
 
   const user = [
     `Test intent: ${intentPath}`,
@@ -73,10 +91,14 @@ export async function realTestPrepassVerdict(intentPath: string, deps: TestPrepa
     ...triples.map((t) => `- ${t.id}: ${t.subject} ${t.predicate} ${t.object}`),
     "",
     ...files.flatMap((file) => [`Test file ${file}:`, "```ts", deps.readFile(file), "```", ""]),
-    'Answer with JSON only: {"triples": [{"triple_id": "<id>", "genuinely_verifies": true|false, "rationale": "<one sentence citing the decisive test line>"}]}',
+    "When a triple is NOT genuinely verified, name the ONE slot the test gets wrong in offending_slot: " +
+      '"subject" (it exercises something other than the claimed unit), "predicate" (it does not check the claimed ' +
+      'behavior), or "object" (it checks the behavior against the wrong or an underived value). Otherwise use null.',
+    'Answer with JSON only: {"triples": [{"triple_id": "<id>", "genuinely_verifies": true|false, "offending_slot": "subject"|"predicate"|"object"|null, "rationale": "<one sentence citing the decisive test line>"}]}',
   ].join("\n");
 
   const completion = await deps.modelClient.complete({ system: TEST_PREPASS_SYSTEM_PROMPT, user, temperature: 0 });
+  deps.onUsage?.(completion.usage);
   const parsed = parseAnswer(completion.text);
   // Positive completeness check (RFC App. D.34, R8) — the SAME boundary as the
   // semantic procedure (`procedure.ts`), on the live Stage-1 test-intent pre-pass
@@ -102,7 +124,7 @@ export async function realTestPrepassVerdict(intentPath: string, deps: TestPrepa
       support_quality: "ok" as const,
       polarity: t.polarity,
       evidence: { support_claims: [] },
-      rationale: answer.rationale,
+      rationale: !verifies && answer.offending_slot ? `[${answer.offending_slot}] ${answer.rationale}` : answer.rationale,
     };
   });
   const decision = perTriple.some((t) => t.focal_verdict === "fail") ? "reject" : "accept";
@@ -120,7 +142,7 @@ export async function realTestPrepassVerdict(intentPath: string, deps: TestPrepa
 /** A VerifierFactory adapter so the REAL runTestRunner can drive the pre-pass (P5-T9 routing). */
 export function realTestPrepassFactory(deps: TestPrepassDeps): VerifierFactory {
   return async (ctx) => {
-    const result = await realTestPrepassVerdict(ctx.intentPath, deps);
+    const result = await realTestPrepassVerdict(ctx.intentPath, { ...deps, onUsage: ctx.reportUsage ?? deps.onUsage });
     return result.success ? result.value : result.error;
   };
 }

@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildSeededManifest, type SeededFixture } from "./fixtureManifest.js";
 import { materializeFixtureProject } from "./fixtureProject.js";
 import { realFixtureVerifierCall } from "./realAuditCall.js";
-import { realTestPrepassFactory } from "./testPrepass.js";
+import { realTestPrepassFactory } from "@dusk/runtime-verifier";
 
 /**
  * P5-T9 (real-model legs, correctness-gated): the verification class is
