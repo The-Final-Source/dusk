@@ -1,21 +1,25 @@
-import { dirname, join } from "node:path";
+import { posix } from "node:path";
+
+import { maskNonCode, statementSpan } from "@dusk/core-decoration";
 
 /**
  * Structural call-graph construction for the `S ⊆ D` drift detector — Phase 5
- * design D5. Built with the SAME lightweight line-structural parse philosophy
- * `@dusk/core-decoration` uses (one parser stack — deliberately NO second TS
- * toolchain). Method calls and computed invocations are `dynamic` — the
- * conservative default treats them as uninstrumented (they contribute ∅).
+ * design D5. Built on the lexical scan `@dusk/core-decoration` already owns (one
+ * parser stack — deliberately NO second TS toolchain), so signatures, imports and
+ * calls may span lines. A method call on an arbitrary object is `dynamic`: its
+ * target cannot be known without types.
  */
 
-export type FunctionUnit = {
+export type SourceDeclaration = {
   file: string;
   name: string;
   /** 1-based declaration line. */
   startLine: number;
-  /** 1-based last line of the unit (matching brace, or the declaration line for expression arrows). */
+  /** 1-based last line of the declaration. */
   endLine: number;
   exported: boolean;
+  /** A named function or an arrow/function-expression binding (a unit the analysis walks). */
+  isFunction: boolean;
 };
 
 export type CallSite = {
@@ -23,100 +27,122 @@ export type CallSite = {
   /** 1-based line of the call. */
   line: number;
   callee: string;
-  /** `identifier` calls resolve through the graph; `dynamic` ones are uninstrumented by definition. */
+  /** For `ns.callee()`: the object it is called on, when that is a plain identifier. */
+  receiver: string | null;
+  /** `identifier` calls resolve through the graph; `dynamic` ones only through a namespace import. */
   kind: "identifier" | "dynamic";
 };
 
-const FUNCTION_DECL_RE = /^\s*(export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z0-9_$]+)/;
-const ARROW_DECL_RE = /^\s*(export\s+)?const\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*(?::[^=]+)?=>/;
-const KEYWORDS = new Set(["if", "for", "while", "switch", "catch", "return", "function", "typeof", "new", "await", "void", "else", "do", "throw"]);
+const DECLARATION_RE =
+  /^(\s*)(export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:(?:async\s+)?(function)\s*\*?|(const|let|var|class|enum))\s+([A-Za-z_$][\w$]*)/;
+const KEYWORDS = new Set([
+  "if", "for", "while", "switch", "catch", "return", "function", "typeof", "new", "await", "void", "else", "do", "throw",
+  "import", "super", "in", "of", "instanceof", "case", "delete", "yield", "async",
+]);
 
-function stripStringsAndComments(line: string): string {
-  return line
-    .replace(/\/\/.*$/, "")
-    .replace(/"(\\.|[^"\\])*"/g, '""')
-    .replace(/'(\\.|[^'\\])*'/g, "''")
-    .replace(/`(\\.|[^`\\])*`/g, "``");
-}
+const maskedLines = (source: string): string[] => maskNonCode(source).split(/\r?\n/);
 
-function netBraces(line: string): number {
-  const text = stripStringsAndComments(line);
-  let n = 0;
-  for (const ch of text) {
-    if (ch === "{") n += 1;
-    else if (ch === "}") n -= 1;
+/** Is this `const x = …` a function expression? Looks past type annotations, generics, and line breaks. */
+function bindsFunction(text: string): boolean {
+  const init = text.match(/^[^=]*?(?:=>[^=]*?)*=(?![=>])\s*(?:async\b\s*)?([\s\S]*)$/)?.[1];
+  if (init === undefined) return false;
+  if (/^function\b/.test(init) || /^[A-Za-z_$][\w$]*\s*=>/.test(init)) return true;
+  const open = init.startsWith("<") ? init.indexOf("(") : init.startsWith("(") ? 0 : -1;
+  if (open === -1) return false;
+  let depth = 0;
+  for (let i = open; i < init.length; i += 1) {
+    if (init[i] === "(") depth += 1;
+    else if (init[i] === ")" && --depth === 0) return /^\s*(?::[\s\S]*?)?=>/.test(init.slice(i + 1));
   }
-  return n;
+  return false;
 }
 
-/** Parse the file's function units (named functions + const-arrow bindings). */
-export function parseFunctionUnits(source: string, file: string): FunctionUnit[] {
-  const lines = source.split(/\r?\n/);
-  const units: FunctionUnit[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const fn = lines[i].match(FUNCTION_DECL_RE);
-    const arrow = fn ? null : lines[i].match(ARROW_DECL_RE);
-    const match = fn ?? arrow;
-    if (!match) continue;
-
-    const exported = Boolean(match[1]);
-    const name = match[2];
-    if (!stripStringsAndComments(lines[i]).includes("{")) {
-      // Expression-bodied arrow (single line unit).
-      units.push({ file, name, startLine: i + 1, endLine: i + 1, exported });
-      continue;
-    }
-    let depth = 0;
-    let j = i;
-    for (; j < lines.length; j += 1) {
-      depth += netBraces(lines[j]);
-      if (j > i || lines[j].includes("{")) {
-        if (depth <= 0) break;
-      }
-    }
-    units.push({ file, name, startLine: i + 1, endLine: Math.min(j + 1, lines.length), exported });
+/** Every named function, plus every top-level const/class/enum (so callees resolve to them). */
+export function parseDeclarations(source: string, file: string): SourceDeclaration[] {
+  const masked = maskedLines(source);
+  const out: SourceDeclaration[] = [];
+  for (let i = 0; i < masked.length; i += 1) {
+    const m = masked[i].match(DECLARATION_RE);
+    if (!m) continue;
+    const span = statementSpan(masked, i + 1);
+    const isFunction = m[3] !== undefined || (m[4] === "const" && bindsFunction(masked.slice(i, span.end).join("\n")));
+    if (!isFunction && m[1] !== "") continue; // a local variable is not a callee target
+    out.push({ file, name: m[5], startLine: i + 1, endLine: span.end, exported: Boolean(m[2]), isFunction });
   }
-  return units;
+  return out;
 }
 
-/** Call sites within a unit's body lines (declaration line excluded). */
-export function parseCallSites(source: string, unit: FunctionUnit): CallSite[] {
-  const lines = source.split(/\r?\n/);
+const CALL_RE = /(?:([A-Za-z_$][\w$]*)\s*)?(\??\.\s*)?(?<![\w$])([A-Za-z_$][\w$]*)\s*(?:\?\.\s*)?(?:<[^()<>;]*(?:<[^()<>;]*>[^()<>;]*)*>\s*)?\(/g;
+
+/** Call sites within a declaration, its first line included. */
+export function parseCallSites(source: string, unit: Pick<SourceDeclaration, "file" | "name" | "startLine" | "endLine">): CallSite[] {
+  const text = maskedLines(source).slice(unit.startLine - 1, unit.endLine).join("\n");
   const sites: CallSite[] = [];
-  for (let i = unit.startLine; i < unit.endLine; i += 1) {
-    const text = stripStringsAndComments(lines[i] ?? "");
-    for (const m of text.matchAll(/([.]?)\s*\b([A-Za-z0-9_$]+)\s*\(/g)) {
-      const callee = m[2];
-      if (KEYWORDS.has(callee)) continue;
-      const dynamic = m[1] === "." || /\bnew\s+$/.test(text.slice(0, m.index ?? 0));
-      sites.push({ file: unit.file, line: i + 1, callee, kind: dynamic ? "dynamic" : "identifier" });
-    }
+  for (const m of text.matchAll(CALL_RE)) {
+    const callee = m[3];
+    if (KEYWORDS.has(callee)) continue;
+    const isMethod = m[2] !== undefined;
+    const before = text.slice(0, m.index + m[0].indexOf(callee, isMethod ? (m[1] ?? "").length : 0)).trimEnd();
+    if (/\bfunction\s*\*?$/.test(before)) continue; // a nested declaration, not a call
+    const dynamic = isMethod || /\bnew$/.test(before);
+    const line = unit.startLine + text.slice(0, m.index + m[0].lastIndexOf(callee)).split("\n").length - 1;
+    sites.push({ file: unit.file, line, callee, receiver: isMethod ? (m[1] ?? null) : null, kind: dynamic ? "dynamic" : "identifier" });
   }
   return sites;
 }
 
-const IMPORT_RE = /^\s*import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+["']([^"']+)["']/;
+/** Where a local name comes from: `name` in `file`, or the whole module when `name` is `*`. */
+export type ImportBinding = { file: string; name: string };
+
+export type ModuleLinks = {
+  /** Local name → origin, for imports of files under analysis. */
+  imports: Map<string, ImportBinding>;
+  /** Re-exported name → origin (barrels). */
+  reExports: Map<string, ImportBinding>;
+  /** Files re-exported wholesale (`export * from`). */
+  stars: string[];
+};
 
 /** Resolve a relative import specifier against the known repo-relative file set. */
-function resolveSpecifier(fromFile: string, spec: string, knownFiles: Set<string>): string | null {
+function resolveSpecifier(fromFile: string, spec: string, knownFiles: ReadonlySet<string>): string | null {
   if (!spec.startsWith(".")) return null;
-  const base = join(dirname(fromFile), spec).replaceAll("\\", "/").replace(/^\.\//, "");
-  const candidates = [base, base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx"), `${base}.ts`, `${base}.tsx`];
+  const base = posix.join(posix.dirname(fromFile.replaceAll("\\", "/")), spec);
+  const stem = base.replace(/\.([cm]?)jsx?$/, "");
+  const candidates = [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`, `${base}/index.ts`, `${base}/index.tsx`];
   return candidates.find((c) => knownFiles.has(c)) ?? null;
 }
 
-/** Per-file imported-name → resolved repo-relative file (unresolvable specs omitted → uninstrumented). */
-export function parseImports(source: string, file: string, knownFiles: Set<string>): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const line of source.split(/\r?\n/)) {
-    const m = line.match(IMPORT_RE);
+const LINK_RE = /^\s*(import|export)\s+(?:type\s+)?([\w$\s{},*]*?)\s*\bfrom\s*(?=["'])/;
+
+/** A file's imports and re-exports of other files under analysis; anything else is left out. */
+export function parseModuleLinks(source: string, file: string, knownFiles: ReadonlySet<string>): ModuleLinks {
+  const links: ModuleLinks = { imports: new Map(), reExports: new Map(), stars: [] };
+  const lines = source.split(/\r?\n/);
+  const masked = maskedLines(source);
+  for (let i = 0; i < masked.length; i += 1) {
+    if (!/^\s*(?:import|export)\b/.test(masked[i])) continue;
+    const { end } = statementSpan(masked, i + 1);
+    const text = masked.slice(i, end).join("\n");
+    const m = text.match(LINK_RE);
     if (!m) continue;
-    const resolved = resolveSpecifier(file, m[2], knownFiles);
-    if (!resolved) continue;
-    for (const part of m[1].split(",")) {
-      const name = part.trim().split(/\s+as\s+/).pop()?.trim();
-      if (name) out.set(name, resolved);
+    // The specifier is blanked in the masked text; read it at the same offset in the source.
+    const spec = lines.slice(i, end).join("\n").slice(m[0].length).match(/^["']([^"']+)["']/)?.[1];
+    const target = spec ? resolveSpecifier(file, spec, knownFiles) : null;
+    if (!target) continue;
+
+    const clause = m[2];
+    const named = clause.match(/\{([^}]*)\}/)?.[1] ?? "";
+    const into = m[1] === "import" ? links.imports : links.reExports;
+    for (const part of named.split(",")) {
+      const [name, local = name] = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
+      if (name) into.set(local, { file: target, name });
     }
+    const rest = clause.replace(/\{[^}]*\}/, "").trim();
+    const namespace = rest.match(/\*\s*(?:as\s+([\w$]+))?/);
+    if (namespace?.[1]) into.set(namespace[1], { file: target, name: "*" });
+    else if (namespace) links.stars.push(target);
+    const byDefault = rest.match(/^([\w$]+)/)?.[1];
+    if (byDefault) into.set(byDefault, { file: target, name: "default" });
   }
-  return out;
+  return links;
 }

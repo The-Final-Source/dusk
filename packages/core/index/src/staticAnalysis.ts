@@ -1,7 +1,7 @@
 import { StaticAnalysisReportSchema, type DensityEntry, type StaticAnalysisReport, type StaticFinding } from "@dusk/core-schema";
-import type { DecorationRecord } from "@dusk/core-decoration";
+import { conflictingClaims, type DecorationRecord } from "@dusk/core-decoration";
 
-import { parseCallSites, parseFunctionUnits, parseImports, type FunctionUnit } from "./callGraph.js";
+import { parseCallSites, parseDeclarations, parseModuleLinks, type CallSite, type ModuleLinks, type SourceDeclaration } from "./callGraph.js";
 import type { DerivedIndex } from "./derivedIndex.js";
 
 /**
@@ -11,7 +11,9 @@ import type { DerivedIndex } from "./derivedIndex.js";
  * fold over RESOLVED callees' focal intents. **Conservative default:**
  * uninstrumented callees and unresolvable dynamic calls contribute ∅ — no
  * false-positive floods, no heuristics. `--strict-unknowns` additionally emits
- * the distinct `undecorated_callee` class. Zero-model; framed as drift
+ * two classes: `undecorated_callee`, a callee DECLARED in the scanned files with
+ * no decoration (a gap to close), and `unresolved_callee`, one that is not — a
+ * library, a built-in, a method on some object (information only). Zero-model; framed as drift
  * detection (off the write path), never real-time enforcement.
  */
 
@@ -30,10 +32,10 @@ export type StaticAnalysisFindings = {
   density_baseline: DensityEntry[];
 };
 
-type UnitWithIntents = FunctionUnit & { intents: Set<string> };
+type UnitWithIntents = SourceDeclaration & { intents: Set<string> };
 
 /** Focal intents decorated on/in a unit: declaration-scope records naming it + statement records within its extent. */
-function unitIntents(unit: FunctionUnit, records: DecorationRecord[]): Set<string> {
+function unitIntents(unit: SourceDeclaration, records: DecorationRecord[]): Set<string> {
   const intents = new Set<string>();
   for (const r of records) {
     if (r.file !== unit.file || r.marker !== "intent") continue;
@@ -49,17 +51,40 @@ export function analyzeStaticDecoration(input: StaticAnalysisInput): StaticAnaly
   const knownFiles = new Set(files);
   const records = input.index.records;
 
-  // Build every function unit (decorated or not) for callee resolution.
+  // Every declaration (decorated or not) resolves callees; only functions are analysed.
   const unitsByFile = new Map<string, UnitWithIntents[]>();
-  const unitByKey = new Map<string, UnitWithIntents>();
+  const declared = new Map<string, UnitWithIntents>();
+  const links = new Map<string, ModuleLinks>();
   for (const file of files) {
-    const units = parseFunctionUnits(input.files[file], file).map((u) => ({ ...u, intents: unitIntents(u, records) }));
-    unitsByFile.set(file, units);
-    for (const u of units) unitByKey.set(`${file} ${u.name}`, u);
+    const declarations = parseDeclarations(input.files[file], file).map((d) => ({ ...d, intents: unitIntents(d, records) }));
+    unitsByFile.set(file, declarations.filter((d) => d.isFunction));
+    for (const d of declarations) if (!declared.has(`${file} ${d.name}`)) declared.set(`${file} ${d.name}`, d);
+    links.set(file, parseModuleLinks(input.files[file], file, knownFiles));
   }
 
-  const importsByFile = new Map<string, Map<string, string>>();
-  for (const file of files) importsByFile.set(file, parseImports(input.files[file], file, knownFiles));
+  /** Follow a name through re-exports to the declaration behind it. */
+  const resolveExport = (file: string, name: string, seen = new Set<string>()): UnitWithIntents | undefined => {
+    const key = `${file} ${name}`;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
+    const own = declared.get(key);
+    if (own) return own;
+    const module = links.get(file);
+    const via = module?.reExports.get(name) ?? module?.imports.get(name);
+    if (via) return resolveExport(via.file, via.name, seen);
+    for (const star of module?.stars ?? []) {
+      const found = resolveExport(star, name, seen);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const resolveCallee = (file: string, site: CallSite): UnitWithIntents | undefined => {
+    if (site.receiver !== null) {
+      const namespace = links.get(file)?.imports.get(site.receiver);
+      return namespace?.name === "*" ? resolveExport(namespace.file, site.callee) : undefined;
+    }
+    return site.kind === "identifier" ? resolveExport(file, site.callee) : undefined;
+  };
 
   const findings: StaticFinding[] = [];
   for (const file of files) {
@@ -69,26 +94,19 @@ export function analyzeStaticDecoration(input: StaticAnalysisInput): StaticAnaly
       for (const site of parseCallSites(input.files[file], unit)) {
         if (site.callee === unit.name) continue; // self-recursion is not erosion
 
-        // Resolve the callee: same file first, then the import graph.
-        let callee: UnitWithIntents | undefined;
-        if (site.kind === "identifier") {
-          callee = unitByKey.get(`${file} ${site.callee}`);
-          if (!callee) {
-            const imported = importsByFile.get(file)?.get(site.callee);
-            if (imported) callee = unitByKey.get(`${imported} ${site.callee}`);
-          }
-        }
-
+        const callee = resolveCallee(file, site);
         if (!callee || callee.intents.size === 0) {
-          // Conservative default: uninstrumented / unresolvable-dynamic callees
-          // contribute the EMPTY intent set — never a spurious S ⊄ D finding.
+          // Conservative default: such callees contribute the EMPTY intent set —
+          // never a spurious S ⊄ D finding.
           if (input.mode === "strict-unknowns") {
             findings.push({
-              class: "undecorated_callee",
+              class: callee ? "undecorated_callee" : "unresolved_callee",
               file,
               line: site.line,
               intents_involved: [],
-              suggestion: `callee ${site.callee} is ${site.kind === "dynamic" ? "a dynamic invocation" : "undecorated"} — its intent participation is unknown to the S ⊆ D analysis`,
+              suggestion: callee
+                ? `callee ${site.callee} (${callee.file}:${callee.startLine}) is undecorated — its intent participation is unknown to the S ⊆ D analysis`
+                : `callee ${site.callee} is not declared in the scanned files (${site.kind === "dynamic" ? "a method or constructor call" : "a library, built-in, or parameter"}) — outside the S ⊆ D analysis`,
               severity: "info",
             });
           }
@@ -137,34 +155,18 @@ export function staticAnalysisReport(input: StaticAnalysisInput & { generatedAt:
 /**
  * The conflicts-pair co-decoration flag — Phase 5 P5-T7 (RFC §2.1 `conflicts`
  * row). For every `conflicts` edge (A, B) in the intent graph, any file
- * carrying decorations of BOTH sides is reported with `file:line`. A pure
- * index query — the off-write-path half of the typed-edge semantics (the
- * Decomposer's hard refusal covers bead-issue time).
+ * carrying decorations of BOTH sides is reported with `file:line`. The
+ * same predicate the write-time gate uses (`conflictingClaims`), run off the
+ * write path; the Decomposer's hard refusal covers bead-issue time.
  */
 export function conflictsCoDecoration(index: DerivedIndex): StaticFinding[] {
-  const findings: StaticFinding[] = [];
-  const seen = new Set<string>();
-
-  for (const intentId of [...index.intents.keys()].sort()) {
-    for (const target of index.graph.relatedBy(intentId, "conflicts")) {
-      const [a, b] = [intentId, target].sort();
-      const pairKey = `${a} ${b}`;
-      if (seen.has(pairKey)) continue;
-      seen.add(pairKey);
-
-      const filesOfA = new Set(index.forward(a).map((r) => r.file));
-      for (const record of index.forward(b)) {
-        if (!filesOfA.has(record.file)) continue;
-        findings.push({
-          class: "conflicts_co_decoration",
-          file: record.file,
-          line: record.line,
-          intents_involved: [a, b],
-          suggestion: `intents ${a} and ${b} are linked \`conflicts\` — the same file must not claim both; move one side or resolve the conflict edge`,
-          severity: "error",
-        });
-      }
-    }
-  }
-  return findings;
+  const areConflicting = (a: string, b: string): boolean => index.graph.relatedBy(a, "conflicts").includes(b);
+  return conflictingClaims(index.records, areConflicting).map(({ file, intents, lines }) => ({
+    class: "conflicts_co_decoration",
+    file,
+    line: Math.max(...lines),
+    intents_involved: intents,
+    suggestion: `intents ${intents[0]} (line ${lines[0]}) and ${intents[1]} (line ${lines[1]}) are linked \`conflicts\` — the same file must not claim both; move one side or resolve the conflict edge`,
+    severity: "error",
+  }));
 }

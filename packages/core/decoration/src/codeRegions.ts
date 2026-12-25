@@ -36,7 +36,7 @@ const CLOSERS = new Set([")", "]", "}"]);
  * already-masked lines. Falls back to the single line when brackets never
  * balance: too little evidence is visible, a wrong extent is not.
  */
-function unitSpan(masked: string[], startLine: number): LineSpan {
+export function statementSpan(masked: string[], startLine: number): LineSpan {
   const first = masked[startLine - 1].trim();
   const commaEnds = !DECLARES_LIST_RE.test(first);
   const chainLink = first.startsWith(".");
@@ -150,7 +150,7 @@ export function sourceRegions(source: string, file: string): SourceRegions {
     if (target === null) continue;
     let unit = byStart.get(target);
     if (!unit) {
-      unit = { span: unitSpan(masked, target), records: [] };
+      unit = { span: statementSpan(masked, target), records: [] };
       byStart.set(target, unit);
     }
     unit.records.push(record);
@@ -178,7 +178,7 @@ export function sourceRegions(source: string, file: string): SourceRegions {
   const topLevel = (keep: RegExp): LineSpan[] => {
     const out: LineSpan[] = [];
     for (let i = codeLineFrom(masked, 1); i !== null; i = codeLineFrom(masked, i)) {
-      const span = unitSpan(masked, i);
+      const span = statementSpan(masked, i);
       const text = masked[i - 1].trim();
       if (keep.test(text)) out.push(/^(?:import\b|export\s*(?:type\s*)?[*{])/.test(text) ? span : { start: i, end: headEnd(masked, span) });
       i = span.end + 1;
@@ -202,7 +202,7 @@ export function sourceRegions(source: string, file: string): SourceRegions {
       let best: LineSpan | null = null;
       for (let i = 1; i < line; i += 1) {
         if (!FUNCTION_HEAD_RE.test(masked[i - 1].trim())) continue;
-        const span = unitSpan(masked, i);
+        const span = statementSpan(masked, i);
         if (span.end >= line) best = { start: i, end: headEnd(masked, span) };
       }
       return best;
