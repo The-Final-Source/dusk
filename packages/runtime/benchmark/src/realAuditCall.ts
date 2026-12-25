@@ -11,7 +11,7 @@ import type { AuditCall } from "./auditAxes.js";
 import type { AuditVariant, FixtureVerifierCall } from "./auditRunner.js";
 import type { SeededFixture } from "./fixtureManifest.js";
 import { materializeFixtureProject } from "./fixtureProject.js";
-import { realTestPrepassVerdict } from "./testPrepass.js";
+import { realTestPrepassVerdict } from "@dusk/runtime-verifier";
 import { withTransportRetry } from "./transportRetry.js";
 
 /**

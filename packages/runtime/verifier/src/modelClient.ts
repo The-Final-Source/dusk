@@ -1,17 +1,21 @@
 import { execFileSync, spawn } from "node:child_process";
 
 import Anthropic from "@anthropic-ai/sdk";
+import { DEFAULT_MODEL } from "@dusk/core-schema";
 import { z } from "zod";
+
+import { HERMETIC_CLAUDE_ARGS, withNeutralCwd } from "./claudeIsolation.js";
+import { costOrWarn, totalPromptTokens, type TokenUsage } from "./pricing.js";
 
 /**
  * The LLM boundary for the Verifier procedure. Injectable so the deterministic
  * scaffolding (evidence, prompt, inversion, aggregation) is testable without a
- * model, and verdict-correctness tests use the real frontier model at
- * `temperature: 0` (design D12). The procedure builds the prompt and parses the
- * structured JSON; the client just completes.
+ * model. The procedure builds the prompt and parses the structured JSON; the
+ * client just completes.
  */
 export type ModelUsage = {
   model: string;
+  /** Every prompt token read, cached or not. */
   promptTokens: number;
   completionTokens: number;
   costUsd: number;
@@ -20,21 +24,16 @@ export type ModelUsage = {
 
 export type ModelCompletion = { text: string; usage: ModelUsage };
 
+/**
+ * `temperature` is NOT honoured by either built-in client: the `claude` CLI has
+ * no such flag, and current models reject any non-default value. Sampling is the
+ * model's default, so verdicts are not deterministic — stability rests on the
+ * short cycle's confirmation passes, not on this field. It stays in the request
+ * shape for injected clients that can apply it.
+ */
 export type ModelClient = {
   complete(req: { system: string; user: string; temperature?: number }): Promise<ModelCompletion>;
 };
-
-/** Rough per-Mtok pricing for cost estimation on traces (USD). */
-const PRICING: Record<string, { in: number; out: number }> = {
-  "claude-sonnet-4-6": { in: 3, out: 15 },
-  "claude-opus-4-8": { in: 15, out: 75 },
-  "claude-haiku-4-5": { in: 1, out: 5 },
-};
-
-function estimateCost(model: string, inTok: number, outTok: number): number {
-  const price = PRICING[model] ?? { in: 3, out: 15 };
-  return (inTok * price.in + outTok * price.out) / 1_000_000;
-}
 
 export type AnthropicClientOptions = {
   apiKey: string;
@@ -43,17 +42,17 @@ export type AnthropicClientOptions = {
   now?: () => number;
 };
 
-/** Real Anthropic-backed model client at `temperature: 0`. */
+/** Anthropic API-backed model client (needs an API key; see `ModelClient` on sampling). */
 export function anthropicModelClient(opts: AnthropicClientOptions): ModelClient {
   const client = new Anthropic({ apiKey: opts.apiKey });
   const now = opts.now ?? (() => Date.now());
   return {
-    async complete({ system, user, temperature = 0 }) {
+    async complete({ system, user }) {
       const start = now();
       const response = await client.messages.create({
         model: opts.model,
-        max_tokens: opts.maxTokens ?? 2048,
-        temperature,
+        // Thinking counts against this cap and cannot be turned off on current models.
+        max_tokens: opts.maxTokens ?? 16_000,
         system,
         messages: [{ role: "user", content: user }],
       });
@@ -61,15 +60,13 @@ export function anthropicModelClient(opts: AnthropicClientOptions): ModelClient 
         .filter((block): block is Anthropic.TextBlock => block.type === "text")
         .map((block) => block.text)
         .join("");
-      const promptTokens = response.usage.input_tokens;
-      const completionTokens = response.usage.output_tokens;
       return {
         text,
         usage: {
           model: opts.model,
-          promptTokens,
-          completionTokens,
-          costUsd: estimateCost(opts.model, promptTokens, completionTokens),
+          promptTokens: totalPromptTokens(response.usage),
+          completionTokens: response.usage.output_tokens,
+          costUsd: costOrWarn(opts.model, response.usage),
           latencyMs: now() - start,
         },
       };
@@ -107,7 +104,18 @@ export function modelExitSubtype(stdout: string): string | null {
   return null;
 }
 
-type ClaudeEnvelope = { result?: unknown; total_cost_usd?: number; usage?: { input_tokens?: number; output_tokens?: number } };
+type ClaudeEnvelope = { result?: unknown; total_cost_usd?: number; usage?: TokenUsage };
+
+function usageFromEnvelope(model: string, envelope: ClaudeEnvelope, latencyMs: number): ModelUsage {
+  const usage = envelope.usage ?? {};
+  return {
+    model,
+    promptTokens: totalPromptTokens(usage),
+    completionTokens: usage.output_tokens ?? 0,
+    costUsd: costOrWarn(model, usage, envelope.total_cost_usd),
+    latencyMs,
+  };
+}
 
 /**
  * Guard the success-path `--output-format json` parse (RFC App. D.34, gap #7). A
@@ -127,9 +135,9 @@ export function parseClaudeEnvelope(raw: string): ClaudeEnvelope {
   }
 }
 
-function runClaude(cli: string, args: string[], input: string, timeoutMs: number): Promise<string> {
+function runClaude(cli: string, args: string[], input: string, timeoutMs: number, cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cli, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(cli, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
     const timer = setTimeout(() => {
@@ -154,7 +162,8 @@ function runClaude(cli: string, args: string[], input: string, timeoutMs: number
       // cold-retry of an identical deterministic call) and the spawn seam surfaces
       // it as a returned failure instead of crashing the run (RFC App. D.33).
       const subtype = modelExitSubtype(out);
-      if (subtype) (error as Error & { duskModelExit?: string }).duskModelExit = subtype;
+      // The run was still billed: carry its envelope so the spend is not lost.
+      if (subtype) Object.assign(error, { duskModelExit: subtype, claudeEnvelope: parseClaudeEnvelope(out) });
       reject(error);
     });
     // A child that exits before draining stdin raises EPIPE on the write side;
@@ -171,10 +180,12 @@ function runClaude(cli: string, args: string[], input: string, timeoutMs: number
  * (`claude -p --output-format json`). Uses the ambient Claude Code authentication —
  * NO separate API key. This is the faithful Phase-2 model boundary: the Verifier
  * runs on the same model access the harness already has (RFC §9.9). Tools are
- * disabled — the Verifier only emits the requested JSON.
+ * disabled — the Verifier only emits the requested JSON. The call is isolated from
+ * the target repo (`HERMETIC_CLAUDE_ARGS` + a neutral cwd): a verdict must depend
+ * on the scoped evidence alone, and a repo's own hooks must not run per verdict.
  */
 export function claudeCodeModelClient(opts: ClaudeCodeClientOptions = {}): ModelClient {
-  const model = opts.model ?? "claude-sonnet-4-6";
+  const model = opts.model ?? DEFAULT_MODEL;
   const cli = opts.cliPath ?? "claude";
   const timeoutMs = opts.timeoutMs ?? 120_000;
   const now = opts.now ?? (() => Date.now());
@@ -190,22 +201,19 @@ export function claudeCodeModelClient(opts: ClaudeCodeClientOptions = {}): Model
       // the resulting `error_max_turns` is now classified non-transport and surfaced
       // as a returned failure, NEVER a fatal cold-retried crash (RFC App. D.33).
       // Tool suppression here is defense-in-depth, never the correctness guarantee.
-      const args = ["--print", "--output-format", "json", "--model", model, "--max-turns", "3"];
+      const args = ["--print", "--output-format", "json", "--model", model, "--max-turns", "3", ...HERMETIC_CLAUDE_ARGS];
       const noTools = "You have NO tools available in this context. Never attempt a tool call; reply directly with the requested output only.";
       args.push("--system-prompt", system ? `${system}\n\n${noTools}` : noTools);
       args.push("--tools", ""); // zero-tool allowlist — keep last
-      const raw = await runClaude(cli, args, user, timeoutMs);
+      const raw = await withNeutralCwd((cwd) => runClaude(cli, args, user, timeoutMs, cwd)).catch((error: unknown) => {
+        const envelope = (error as { claudeEnvelope?: ClaudeEnvelope }).claudeEnvelope;
+        if (envelope) Object.assign(error as Error, { modelUsage: usageFromEnvelope(model, envelope, now() - start) });
+        throw error;
+      });
       const parsed = parseClaudeEnvelope(raw);
-      const usage = parsed.usage ?? {};
       return {
         text: typeof parsed.result === "string" ? parsed.result : JSON.stringify(parsed.result ?? {}),
-        usage: {
-          model,
-          promptTokens: usage.input_tokens ?? 0,
-          completionTokens: usage.output_tokens ?? 0,
-          costUsd: parsed.total_cost_usd ?? 0,
-          latencyMs: now() - start,
-        },
+        usage: usageFromEnvelope(model, parsed, now() - start),
       };
     },
   };
