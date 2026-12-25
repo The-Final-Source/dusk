@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { loadProjectContext } from "@dusk/mcp-server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { gateWorktreeEdits } from "./implement.js";
+import { loadConfig } from "./project.js";
+import { gateWorktreeEdits } from "./worktreeGate.js";
 import { runStaticAnalysis } from "./doctorStaticAnalysis.js";
 
 // universal-decoration-coverage §8 — one end-to-end fixture composing §1–§7:
@@ -65,11 +66,11 @@ describe("universal-decoration-coverage — end-to-end", () => {
   });
 
   test("the gate passes when fully covered, blocks on an introduced gap (at the target line)", () => {
-    expect(gateWorktreeEdits(dir)).toEqual({ blocked: false });
+    expect(gateWorktreeEdits(dir, loadConfig(dir))).toEqual({ blocked: false });
 
     // Introduce a gap: claim only /name, leaving "version" (line 3) uncovered.
     write("package.json.intent", JSON.stringify({ schema_version: 1, target: "package.json", claims: [{ anchor: "/name", marker: "intent", intent_path: "pkg/manifest" }] }));
-    const blocked = gateWorktreeEdits(dir);
+    const blocked = gateWorktreeEdits(dir, loadConfig(dir));
     expect(blocked.blocked).toBe(true);
     expect(blocked.rejection).toContain("uncovered_target_lines");
     expect(blocked.rejection).toContain("package.json:3");

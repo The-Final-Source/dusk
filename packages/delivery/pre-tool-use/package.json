@@ -25,10 +25,10 @@
     "@dusk/core-parser": "workspace:*",
     "@dusk/core-decoration": "workspace:*",
     "@dusk/core-index": "workspace:*",
-    "@dusk/core-graph": "workspace:*"
+    "@dusk/core-graph": "workspace:*",
+    "typescript": "^5.7.0"
   },
   "devDependencies": {
-    "typescript": "^5.7.0",
     "vitest": "^3.0.0",
     "@dusk/test-harness": "workspace:*"
   }

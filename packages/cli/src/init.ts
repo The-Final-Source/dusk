@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readJsonObject, writeJsonObject } from "./jsonFile.js";
+import { duskServerEntry, mergeMcpServer, type McpRegistration } from "./mcpRegistration.js";
 import { scaffoldProject } from "./scaffold.js";
 import { mergeHook, type ConflictResolver, type MergeAction } from "./settingsMerge.js";
 
@@ -47,24 +49,35 @@ export function computeHookCommand(root: string): string {
 }
 
 export type InitOptions = { hookCommand?: string; conflictResolver?: ConflictResolver };
-export type InitResult = { action: MergeAction; settingsPath: string };
+export type InitResult =
+  | { action: Exclude<MergeAction, "aborted">; settingsPath: string; mcp: McpRegistration; customized: string[] }
+  | { action: "aborted"; settingsPath: string }
+  | { action: "failed"; settingsPath: string; message: string };
 
 const alwaysAppend: ConflictResolver = () => "append";
 
-/** Scaffold the project and install the PreToolUse gate idempotently (never silently clobbering). */
+export const settingsPathOf = (root: string): string => join(root, ".claude/settings.json");
+export const mcpConfigPathOf = (root: string): string => join(root, ".mcp.json");
+
+/**
+ * Scaffold the project, install the PreToolUse gate, and register the MCP server.
+ * Everything that can refuse (unreadable JSON, an aborted conflict) is decided
+ * before the first write, so a refusal leaves the project exactly as it was.
+ */
 export function initProject(root: string, options: InitOptions = {}): InitResult {
-  scaffoldProject(root);
+  const settingsPath = settingsPathOf(root);
+  const settings = readJsonObject(settingsPath);
+  if (!settings.success) return { action: "failed", settingsPath, message: settings.error };
+  const mcpConfig = readJsonObject(mcpConfigPathOf(root));
+  if (!mcpConfig.success) return { action: "failed", settingsPath, message: mcpConfig.error };
 
-  const settingsPath = join(root, ".claude/settings.json");
-  const existing: Record<string, unknown> = existsSync(settingsPath)
-    ? (JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>)
-    : {};
+  const hook = mergeHook(settings.value, options.hookCommand ?? computeHookCommand(root), options.conflictResolver ?? alwaysAppend);
+  if (hook.action === "aborted") return { action: "aborted", settingsPath };
+  const mcp = mergeMcpServer(root, mcpConfig.value, duskServerEntry(root));
 
-  const result = mergeHook(existing, options.hookCommand ?? computeHookCommand(root), options.conflictResolver ?? alwaysAppend);
-  if (result.action === "aborted") return { action: "aborted", settingsPath };
-
-  if (result.backup) writeFileSync(`${settingsPath}.bak`, `${JSON.stringify(result.backup, null, 2)}\n`, "utf8");
-  mkdirSync(dirname(settingsPath), { recursive: true });
-  writeFileSync(settingsPath, `${JSON.stringify(result.settings, null, 2)}\n`, "utf8");
-  return { action: result.action, settingsPath };
+  const { customized } = scaffoldProject(root);
+  if (hook.backup) writeJsonObject(`${settingsPath}.bak`, hook.backup);
+  writeJsonObject(settingsPath, hook.settings);
+  if (mcp.registration === "registered" || mcp.registration === "updated") writeJsonObject(mcpConfigPathOf(root), mcp.config);
+  return { action: hook.action, settingsPath, mcp: mcp.registration, customized };
 }

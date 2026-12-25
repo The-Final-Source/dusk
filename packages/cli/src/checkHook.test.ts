@@ -1,5 +1,5 @@
 import { describe, test, expect } from "vitest";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -52,6 +52,41 @@ describe("dusk doctor --check-hook (P1-T15)", () => {
     writeFileSync(join(repo.dir, ".claude/settings.json"), JSON.stringify({ hooks: { PreToolUse: [legacy] } }));
     expect(checkHook(repo.dir, { hookCommand }).exitCode).toBe(2);
     expect(checkHook(repo.dir, { repair: true, hookCommand }).exitCode).toBe(0);
+    repo.cleanup();
+  });
+
+  test.each([
+    ["approves everything", "process.exit(0)"],
+    ["blocks everything", "process.stderr.write('no');process.exit(2)"],
+    // The regression this diagnostic once green-lit: flat Edit payloads waved through.
+    ["gates Write but waves Edit through", "let r='';process.stdin.on('data',(c)=>r+=c).on('end',()=>{const i=JSON.parse(r);if(i.tool_name==='Write'&&/export/.test(i.tool_input.content)){process.stderr.write('no');process.exit(2)}})"],
+  ])("exit 3 on a handler that %s", (_name, script) => {
+    const repo = createTempRepo({ git: false, files: { "handler.cjs": script } });
+    const command = `node ${join(repo.dir, "handler.cjs")}`;
+    initProject(repo.dir, { hookCommand: command });
+    expect(checkHook(repo.dir, { hookCommand: command }).exitCode).toBe(3);
+    repo.cleanup();
+  });
+
+  test("exit 2 when the matcher leaves a write tool ungated; --repair widens it", () => {
+    const repo = createTempRepo({ git: false });
+    initProject(repo.dir, { hookCommand });
+    const path = join(repo.dir, ".claude/settings.json");
+    writeFileSync(path, readFileSync(path, "utf8").replace("Write|Edit|MultiEdit|NotebookEdit", "Write|Edit|MultiEdit"));
+    const result = checkHook(repo.dir, { hookCommand });
+    expect(result.exitCode).toBe(2);
+    expect(result.message).toContain("NotebookEdit");
+    expect(checkHook(repo.dir, { repair: true, hookCommand }).exitCode).toBe(0);
+    repo.cleanup();
+  });
+
+  test("exit 2 on unreadable settings; --repair refuses to overwrite them", () => {
+    const broken = '{ "hooks": { "PreToolUse": [ }';
+    const repo = createTempRepo({ git: false, files: { ".claude/settings.json": broken } });
+    const result = checkHook(repo.dir, { repair: true, hookCommand });
+    expect(result.exitCode).toBe(2);
+    expect(result.message).toContain("not valid JSON");
+    expect(repo.read(".claude/settings.json")).toBe(broken);
     repo.cleanup();
   });
 

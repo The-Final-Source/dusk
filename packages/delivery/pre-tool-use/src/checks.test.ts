@@ -5,7 +5,7 @@ import { createTempRepo, type TempRepo } from "@dusk/test-harness";
 
 import { loadProject, type ProjectContext } from "./loadProject.js";
 import { runChecks } from "./checks.js";
-import { REJECTION_KINDS, type RejectionKind } from "./rejections.js";
+import { REJECTION_KINDS, isGatedFile, type RejectionKind } from "./rejections.js";
 
 let repo: TempRepo;
 let ctx: ProjectContext;
@@ -167,5 +167,39 @@ describe("supersedes gate-warn (P1-T21)", () => {
     const result = runChecks(content, FILE(), ctx);
     expect(result.rejections).toEqual([]);
     expect(result.warnings.map((w) => w.kind)).toContain("superseded_intent_reference");
+  });
+});
+
+// RFC §4.6 checks 1 + 6, over real syntax rather than a line scan.
+describe("declaration and statement coverage", () => {
+  const found = (content: string, file = FILE()): string[] => runChecks(content, file, ctx).rejections.map((r) => `${r.kind}:${r.line}`);
+  const D = "// @intent api/x [a]\n";
+
+  test("a decorated arrow function's statements must be decorated too, exported or not", () => {
+    expect(found(`${D}export const f = async (x: { a: string }) => {\n  const v = go(x);\n};\n`)).toEqual(["missing_statement_decorator:3"]);
+    expect(found(`${D}const f = () => {\n  const v = go();\n};\n`)).toEqual(["missing_statement_decorator:3"]);
+    expect(found(`${D}function f() {\n  const v = go();\n}\n`)).toEqual(["missing_statement_decorator:3"]);
+    expect(found(`${D}export const f = () => {\n  ${D}  const v = go();\n};\n`)).toEqual([]);
+    expect(found(`${D}export const f = (x: number) => x + 1;\n`)).toEqual([]);
+  });
+
+  test("destructured parameters and braces in strings are not statements", () => {
+    expect(found(`${D}export function f({\n  a,\n  b,\n}: Props) {\n  ${D}  const v = "}" + a;\n  ${D}  return v + b;\n}\n`)).toEqual([]);
+  });
+
+  test("multi-line decorated statements count once; a following undecorated one is caught", () => {
+    expect(found(`${D}export function f() {\n  ${D}  const v = {\n    a: 1,\n    b: [\n      2,\n    ],\n  };\n  return v;\n}\n`)).toEqual(["missing_statement_decorator:10"]);
+  });
+
+  test("JavaScript the scanner indexes is gated like TypeScript", () => {
+    for (const ext of ["js", "jsx", "mts", "cts"]) expect(isGatedFile(`/p/a.${ext}`)).toBe(true);
+    expect(isGatedFile("/p/a.d.ts")).toBe(false);
+    expect(found("export const x = 1;\n", join(repo.dir, "src/a.js"))).toEqual(["missing_decorator:1"]);
+  });
+
+  test("a directory .intent rejects malformed lines and unknown aspects", () => {
+    const dotIntent = join(repo.dir, "src/.intent");
+    expect(found("# note\nintent api/x\n", dotIntent)).toEqual(["malformed_sidecar:2"]);
+    expect(found("@intent api/x [zzz]\n", dotIntent)).toEqual(["unresolved_aspect_id:1"]);
   });
 });

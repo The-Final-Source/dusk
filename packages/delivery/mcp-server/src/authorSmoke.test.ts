@@ -161,7 +161,7 @@ describe("5.4 / P4-T8 — pause → drive the REAL Author flow → resume comple
     await runtime.continue({ dialog_id: id, response: "none", payload: { layers: [] } });
     const ready = await runtime.continue({ dialog_id: id, response: "confirm" });
     if (!ready.success) throw new Error("confirm failed");
-    expect(ready.value).toEqual({ finalize_ready: true });
+    expect(ready.value).toMatchObject({ finalize_ready: true, stage: 5 });
     const finalized = await runtime.finalize({ dialog_id: id });
     if (!finalized.success) throw new Error("finalize failed");
     expect(finalized.value.intents_created).toEqual(["api/pagination/cursor-only/cursor-encode"]);
@@ -220,7 +220,7 @@ describe("6.3 / smoke Variant B — L2 error → l2_recovery dialog → refined 
     await runtime.continue({ dialog_id: id, response: "none", payload: { layers: [] } });
     const ready = await runtime.continue({ dialog_id: id, response: "confirm" });
     if (!ready.success) throw new Error("confirm failed");
-    expect(ready.value).toEqual({ finalize_ready: true });
+    expect(ready.value).toMatchObject({ finalize_ready: true, stage: 5 });
     const finalized = await runtime.finalize({ dialog_id: id });
     expect(finalized.success).toBe(true);
     if (!finalized.success) return;
@@ -306,9 +306,10 @@ triples:
 
     // 2 — resolve via the rewired modify_triple verb (scoped dialog, NOT inline payload).
     const runtime = authorRuntime([]);
+    seedFile(`.ia/runtime/beads/${report!.bead_id}/freeze-state.json`, JSON.stringify({ bead_id: report!.bead_id, livelock_report: report }));
     const writeDeps: WriteSurfaceDeps = {
       ...implementDeps("p4-livelock"),
-      livelockReports: new Map([[report!.bead_id, report!]]),
+      gate: () => ({ blocked: false }),
       authorRuntime: runtime,
     };
     const opened = await duskResolveLivelock(writeDeps, { bead_id: report!.bead_id, verb: "modify_triple" });
@@ -324,7 +325,7 @@ triples:
     });
     const ready = await runtime.continue({ dialog_id: dialogId, response: "confirm" });
     if (!ready.success) throw new Error("confirm failed");
-    expect(ready.value).toEqual({ finalize_ready: true });
+    expect(ready.value).toMatchObject({ finalize_ready: true, stage: 5 });
     const finalized = await runtime.finalize({ dialog_id: dialogId });
     expect(finalized.success).toBe(true);
 

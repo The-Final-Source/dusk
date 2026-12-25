@@ -16,7 +16,8 @@ export const DEFAULT_DECORATION_IGNORE: readonly string[] = [
   "**/node_modules/**",
   "**/.git/**",
   // generated / build output (also pruned at any depth)
-  ".ia/runtime/**",
+  "**/.ia/runtime/**",
+  "**/.ia/observability/**",
   "**/dist/**",
   "**/build/**",
   "**/coverage/**",

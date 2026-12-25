@@ -4,6 +4,7 @@ import { SidecarBodySchema, isTestIntentPath, type Intent } from "@dusk/core-sch
 import { parseDecorations, parseDotIntent, type DecorationRecord } from "@dusk/core-decoration";
 import { findIllegalNegation } from "@dusk/core-parser";
 
+import { checkDeclarationCoverage } from "./declarationCoverage.js";
 import type { ProjectContext } from "./loadProject.js";
 import type { GateWarning, Rejection } from "./rejections.js";
 
@@ -16,103 +17,29 @@ const IGNORE_PREDICATES = new Set([
   "is-governed-by-external",
 ]);
 
-const EXPORTED_DECL_RE = /^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var|enum)\s+([A-Za-z0-9_$]+)/;
 const MARKER_GLOBAL_RE = /@intent(?:-support|-test-file|-test|-file|-ignore)?\b/g;
-const CLOSING_ONLY_RE = /^[)\]}\s;,]*$/;
 
 function tripleIdsOf(intent: Intent): string[] {
   if (intent.compose === "implies") return (intent.consequent ?? []).map((t) => t.id);
   return (intent.triples ?? []).map((t) => t.id);
 }
 
-function stripStringsAndComments(line: string): string {
-  return line
-    .replace(/\/\/.*$/, "")
-    .replace(/"(\\.|[^"\\])*"/g, '""')
-    .replace(/'(\\.|[^'\\])*'/g, "''")
-    .replace(/`(\\.|[^`\\])*`/g, "``");
-}
-
-function netBraces(line: string): number {
-  const text = stripStringsAndComments(line);
-  let n = 0;
-  for (const ch of text) {
-    if (ch === "{") n += 1;
-    else if (ch === "}") n -= 1;
-  }
-  return n;
-}
-
-function netBrackets(line: string): number {
-  const text = stripStringsAndComments(line);
-  let n = 0;
-  for (const ch of text) {
-    if (ch === "(" || ch === "{" || ch === "[") n += 1;
-    else if (ch === ")" || ch === "}" || ch === "]") n -= 1;
-  }
-  return n;
+/** An intent that exists but is invalid must not be reported as if it were missing. */
+function unresolvedMessage(intentPath: string, ctx: ProjectContext): string {
+  const invalid = ctx.invalidIntents?.get(intentPath);
+  return `unresolved intent path "${intentPath}"${invalid ? ` (its intent.yaml exists but is invalid: ${invalid} — run dusk validate)` : ""}`;
 }
 
 const isComment = (line: string): boolean => line.trim().startsWith("//");
-const isBlank = (line: string): boolean => line.trim() === "";
 
-/** Whether the contiguous comment block immediately above `index` carries any decoration. */
-function hasDecorationAbove(lines: string[], recordLines: Set<number>, index: number): boolean {
-  for (let j = index - 1; j >= 0; j -= 1) {
-    if (isBlank(lines[j])) continue;
-    if (!isComment(lines[j])) return false;
-    if (recordLines.has(j + 1)) return true;
-  }
-  return false;
-}
-
-function checkExportedDeclarations(lines: string[], file: string, recordLines: Set<number>): Rejection[] {
-  const out: Rejection[] = [];
-  lines.forEach((line, i) => {
-    if (EXPORTED_DECL_RE.test(line) && !hasDecorationAbove(lines, recordLines, i)) {
-      out.push({ kind: "missing_decorator", file, line: i + 1, message: `exported declaration on line ${i + 1} has no @intent decorator` });
-    }
-  });
-  return out;
-}
-
-/** Top-level statements inside a decorated exported function body must each be decorated. */
-function checkStatementDecorations(lines: string[], file: string, records: DecorationRecord[]): Rejection[] {
-  const out: Rejection[] = [];
-  const recordLines = new Set(records.map((r) => r.line));
-  for (let i = 0; i < lines.length; i += 1) {
-    const match = lines[i].match(EXPORTED_DECL_RE);
-    if (!match || !/\bfunction\b/.test(lines[i]) || !hasDecorationAbove(lines, recordLines, i)) continue;
-
-    // Locate the body: scan to the first '{', then to the matching '}'.
-    let depth = 0;
-    let bodyStart = -1;
-    let j = i;
-    for (; j < lines.length; j += 1) {
-      depth += netBraces(lines[j]);
-      if (bodyStart === -1 && lines[j].includes("{")) bodyStart = j + 1;
-      if (bodyStart !== -1 && depth <= 0) break;
-    }
-    const bodyEnd = j;
-
-    let relDepth = 0;
-    let pending = false;
-    for (let k = bodyStart; k < bodyEnd; k += 1) {
-      const line = lines[k];
-      if (recordLines.has(k + 1)) {
-        pending = true;
-        continue;
-      }
-      if (isBlank(line) || isComment(line)) continue;
-      const startDepth = relDepth;
-      relDepth += netBrackets(line);
-      if (startDepth === 0 && !CLOSING_ONLY_RE.test(line.trim())) {
-        if (!pending) out.push({ kind: "missing_statement_decorator", file, line: k + 1, message: `undecorated statement inside a decorated declaration`, details: { statement_excerpt: line.trim() } });
-        pending = false;
-      }
-    }
-  }
-  return out;
+/** Checks 2 + 3 — the intent path resolves, and every aspect id names one of its triples. */
+function checkReference(intentPath: string, aspectIds: readonly string[] | null | undefined, file: string, line: number, ctx: ProjectContext): Rejection[] {
+  const intent = ctx.graph.get(intentPath);
+  if (!intent) return [{ kind: "unresolved_intent_path", file, line, message: unresolvedMessage(intentPath, ctx), details: { reference: intentPath } }];
+  const tripleIds = new Set(tripleIdsOf(intent));
+  return (aspectIds ?? [])
+    .filter((aspect) => !tripleIds.has(aspect))
+    .map((aspect) => ({ kind: "unresolved_aspect_id", file, line, message: `aspect "${aspect}" does not resolve to a triple in "${intentPath}"`, details: { intent_path: intentPath, aspect } }));
 }
 
 /** Groups of decoration records on consecutive lines (one statement's decorator block). */
@@ -136,7 +63,6 @@ export function runChecks(content: string, file: string, ctx: ProjectContext): {
 
   const lines = content.split(/\r?\n/);
   const records = parseDecorations(content, file);
-  const recordLines = new Set(records.map((r) => r.line));
   const rejections: Rejection[] = [];
   const warnings: GateWarning[] = [];
 
@@ -148,8 +74,7 @@ export function runChecks(content: string, file: string, ctx: ProjectContext): {
   });
 
   // Check 1 + 6 — declaration & statement decoration completeness.
-  rejections.push(...checkExportedDeclarations(lines, file, recordLines));
-  rejections.push(...checkStatementDecorations(lines, file, records));
+  rejections.push(...checkDeclarationCoverage(content, file, new Set(records.map((r) => r.line))));
 
   // Check 8 — same statement carrying @intent and @intent-support for the same intent.
   for (const group of recordGroups(records)) {
@@ -162,20 +87,9 @@ export function runChecks(content: string, file: string, ctx: ProjectContext): {
   }
 
   for (const record of records) {
-    // Check 2 — resolvable intent path.
-    if (!ctx.graph.has(record.intent_path)) {
-      rejections.push({ kind: "unresolved_intent_path", file, line: record.line, message: `unresolved intent path "${record.intent_path}"`, details: { reference: record.intent_path } });
-      continue;
-    }
-    const intent = ctx.graph.get(record.intent_path)!;
-    const tripleIds = new Set(tripleIdsOf(intent));
-
-    // Check 3 — resolvable aspect ids.
-    for (const aspect of record.aspect_ids ?? []) {
-      if (!tripleIds.has(aspect)) {
-        rejections.push({ kind: "unresolved_aspect_id", file, line: record.line, message: `aspect "${aspect}" does not resolve to a triple in "${record.intent_path}"`, details: { intent_path: record.intent_path, aspect } });
-      }
-    }
+    // Checks 2 + 3 — resolvable intent path and aspect ids.
+    rejections.push(...checkReference(record.intent_path, record.aspect_ids, file, record.line, ctx));
+    if (!ctx.graph.has(record.intent_path)) continue;
 
     // Check 7 + 10 — support triple validity and predicate negation.
     if (record.marker === "intent-support") {
@@ -242,13 +156,10 @@ function runDotIntentChecks(content: string, file: string, ctx: ProjectContext):
   const rejections: Rejection[] = [];
   const warnings: GateWarning[] = [];
   for (const error of errors) {
-    if (error.message.includes("one claim per line")) rejections.push({ kind: "multiple_intents_on_one_line", file, line: error.line, message: error.message });
+    const kind = error.message.includes("one claim per line") ? "multiple_intents_on_one_line" : "malformed_sidecar";
+    rejections.push({ kind, file, line: error.line, message: error.message });
   }
-  for (const record of records) {
-    if (!ctx.graph.has(record.intent_path)) {
-      rejections.push({ kind: "unresolved_intent_path", file, line: record.line, message: `unresolved intent path "${record.intent_path}"`, details: { reference: record.intent_path } });
-    }
-  }
+  for (const record of records) rejections.push(...checkReference(record.intent_path, record.aspect_ids, file, record.line, ctx));
   return { rejections, warnings };
 }
 
@@ -283,19 +194,7 @@ function runFileSidecarChecks(content: string, file: string, ctx: ProjectContext
     rejections.push({ kind: "sidecar_target_missing", file, line: 1, message: `sidecar declares target "${body.target}" but sits beside "${stem}"`, details: { declared: body.target, stem } });
   }
 
-  for (const claim of body.claims) {
-    if (!ctx.graph.has(claim.intent_path)) {
-      rejections.push({ kind: "unresolved_intent_path", file, line: 1, message: `unresolved intent path "${claim.intent_path}"`, details: { reference: claim.intent_path } });
-      continue;
-    }
-    const intent = ctx.graph.get(claim.intent_path)!;
-    const tripleIds = new Set(tripleIdsOf(intent));
-    for (const aspect of claim.aspect_ids ?? []) {
-      if (!tripleIds.has(aspect)) {
-        rejections.push({ kind: "unresolved_aspect_id", file, line: 1, message: `aspect "${aspect}" does not resolve to a triple in "${claim.intent_path}"`, details: { intent_path: claim.intent_path, aspect } });
-      }
-    }
-  }
+  for (const claim of body.claims) rejections.push(...checkReference(claim.intent_path, claim.aspect_ids, file, 1, ctx));
 
   for (const ig of body.ignore) {
     const predicate = ig.because[1];

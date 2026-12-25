@@ -9,7 +9,11 @@ import { DuskConfigSchema, IntentSchema, type Intent } from "@dusk/core-schema";
 import { parseDecorations } from "@dusk/core-decoration";
 import { buildDerivedIndex } from "@dusk/core-index";
 
-import { ENGINEER_FILE_INSTRUCTION, chooseVerifierRoute, gateWorktreeEdits } from "./implement.js";
+import { chooseVerifierRoute } from "@dusk/runtime-verifier";
+
+import { ENGINEER_FILE_INSTRUCTION } from "./engineerAgent.js";
+import { loadConfig } from "./project.js";
+import { gateWorktreeEdits } from "./worktreeGate.js";
 
 // D.32 / D1 — the verifier routes test intents to the Stage-1 pre-pass by the
 // AUTHORED suffix, never by the decoration marker. These pin the route decision
@@ -114,12 +118,12 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
   test("a decorated .ts write is NOT blocked", () => {
     writeFileSync(join(dir, "src/clean.ts"), "// @intent api/x [a]\nexport const v = 1;\n");
-    expect(gateWorktreeEdits(dir)).toEqual({ blocked: false });
+    expect(gateWorktreeEdits(dir, loadConfig(dir))).toEqual({ blocked: false });
   });
 
   test("an undecorated .ts write IS blocked, citing file + line + kind", () => {
     writeFileSync(join(dir, "src/dirty.ts"), "export const v = 1;\n");
-    const result = gateWorktreeEdits(dir);
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
     expect(result.blocked).toBe(true);
     expect(result.rejection).toContain("missing_decorator");
     expect(result.rejection).toContain("src/dirty.ts");
@@ -130,7 +134,7 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
     // the engineer wrote slipped past the post-hoc gate even though runGate gates it.
     // D.28 (D2): a file named exactly `.intent` is the directory-scope sidecar.
     writeFileSync(join(dir, "src/.intent"), "@intent api/does-not-exist [a]\n");
-    const result = gateWorktreeEdits(dir);
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
     expect(result.blocked).toBe(true);
     expect(result.rejection).toContain("unresolved_intent_path");
     expect(result.rejection).toContain(".intent");
@@ -138,7 +142,7 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
 
   test("a .d.ts declaration write is NOT gated (generated, not decoratable)", () => {
     writeFileSync(join(dir, "src/types.d.ts"), "export declare const v: number;\n");
-    expect(gateWorktreeEdits(dir)).toEqual({ blocked: false });
+    expect(gateWorktreeEdits(dir, loadConfig(dir))).toEqual({ blocked: false });
   });
 
   // D.28 §5.3 — post-hoc comment-less coverage tiling (pair-state).
@@ -150,14 +154,14 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
     writeFileSync(join(dir, "src/keep.ts"), intentX);
     writeFileSync(join(dir, "package.json"), '{\n  "name": "demo",\n  "version": "1.0.0"\n}\n');
     writeFileSync(join(dir, "package.json.intent"), sidecarFor("package.json", [{ anchor: "", marker: "intent-file", intent_path: "api/x" }]));
-    expect(gateWorktreeEdits(dir)).toEqual({ blocked: false });
+    expect(gateWorktreeEdits(dir, loadConfig(dir))).toEqual({ blocked: false });
   });
 
   test("an uncovered non-trivial line hard-blocks, citing the TARGET file:line (board M4)", () => {
     writeFileSync(join(dir, "package.json"), '{\n  "name": "demo",\n  "version": "1.0.0"\n}\n');
     // Only /name claimed → "version" (line 3) is uncovered.
     writeFileSync(join(dir, "package.json.intent"), sidecarFor("package.json", [{ anchor: "/name", marker: "intent", intent_path: "api/x" }]));
-    const result = gateWorktreeEdits(dir);
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
     expect(result.blocked).toBe(true);
     expect(result.rejection).toContain("uncovered_target_lines");
     expect(result.rejection).toContain("package.json:3"); // the TARGET line, not the sidecar
@@ -166,7 +170,7 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
 
   test("a comment-less target with NO sidecar is fully uncovered and blocks", () => {
     writeFileSync(join(dir, "tsconfig.json"), '{\n  "compilerOptions": {}\n}\n');
-    const result = gateWorktreeEdits(dir);
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
     expect(result.blocked).toBe(true);
     expect(result.rejection).toContain("uncovered_target_lines");
     expect(result.rejection).toContain("tsconfig.json");
@@ -175,7 +179,7 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
   test("a dangling sidecar anchor blocks with unresolved_anchor", () => {
     writeFileSync(join(dir, "package.json"), '{\n  "name": "demo"\n}\n');
     writeFileSync(join(dir, "package.json.intent"), sidecarFor("package.json", [{ anchor: "/missing", marker: "intent", intent_path: "api/x" }]));
-    const result = gateWorktreeEdits(dir);
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
     expect(result.blocked).toBe(true);
     expect(result.rejection).toContain("unresolved_anchor");
   });
@@ -185,14 +189,14 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
     mkdirSync(join(dir, "generated"), { recursive: true });
     writeFileSync(join(dir, "generated/schema.json"), '{\n  "x": 1\n}\n');
     writeFileSync(join(dir, "src/keep.ts"), intentX);
-    expect(gateWorktreeEdits(dir)).toEqual({ blocked: false });
+    expect(gateWorktreeEdits(dir, loadConfig(dir))).toEqual({ blocked: false });
   });
 
   test("a built-in ignored file (node_modules) is not coverage-checked", () => {
     mkdirSync(join(dir, "node_modules/dep"), { recursive: true });
     writeFileSync(join(dir, "node_modules/dep/package.json"), '{\n  "name": "dep"\n}\n');
     writeFileSync(join(dir, "src/keep.ts"), intentX);
-    expect(gateWorktreeEdits(dir)).toEqual({ blocked: false });
+    expect(gateWorktreeEdits(dir, loadConfig(dir))).toEqual({ blocked: false });
   });
 
   test("quoting hardening — an undecorated file with a non-ASCII name is still gated (--porcelain -z, not slice+quote)", () => {
@@ -200,7 +204,7 @@ describe("gateWorktreeEdits — the headless engineer's post-hoc gate", () => {
     // mangle the quoted form → existsSync miss → silent fail-OPEN for that file.
     // -z emits the raw unquoted path, so the violation is still caught.
     writeFileSync(join(dir, "src/résumé.ts"), "export const v = 1;\n");
-    const result = gateWorktreeEdits(dir);
+    const result = gateWorktreeEdits(dir, loadConfig(dir));
     expect(result.blocked).toBe(true);
     expect(result.rejection).toContain("missing_decorator");
   });

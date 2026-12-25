@@ -5,13 +5,14 @@ import { parse as parseYaml } from "yaml";
 import { DuskConfigSchema, intentsDir, type DuskConfig } from "@dusk/core-schema";
 import { loadIgnoreGlobs, scanDecorations as sharedScanDecorations, type DecorationRecord } from "@dusk/core-decoration";
 
+/** The project's config; defaults when there is no file. An invalid file throws — running on silent defaults would check the wrong things. */
 export function loadConfig(root: string): DuskConfig {
   const path = join(root, "dusk.config.yml");
   if (!existsSync(path)) return DuskConfigSchema.parse({});
   try {
     return DuskConfigSchema.parse(parseYaml(readFileSync(path, "utf8")) ?? {});
-  } catch {
-    return DuskConfigSchema.parse({});
+  } catch (error) {
+    throw new Error(`dusk.config.yml is invalid (fix it, then retry): ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 

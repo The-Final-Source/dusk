@@ -1,5 +1,4 @@
-import { runGate } from "./runGate.js";
-import { normalizeHookInput, type HookOutput } from "./rejections.js";
+import { isGatedFile, normalizeHookInput, type HookOutput } from "./rejections.js";
 
 /**
  * The PreToolUse hook binary. Reads the PreToolUse payload as JSON on stdin and
@@ -22,7 +21,7 @@ import { normalizeHookInput, type HookOutput } from "./rejections.js";
  * envelope; Claude Code allows on exit 0 and blocks on exit 2 regardless of
  * stdout, and that JSON envelope was never honored):
  *  - production (no `--json`):
- *      APPROVE → empty stdout, exit 0.
+ *      APPROVE → empty stdout, exit 0 (non-blocking warnings on stderr).
  *      BLOCK   → plain-text reason on STDERR, STDOUT empty, exit 2 (honored under
  *                EVERY permission mode incl. acceptEdits).
  *  - `--json` (programmatic/test callers — `checkHook`, `invokeHook`):
@@ -47,10 +46,13 @@ function emit(output: HookOutput): never {
     // any JSON on stdout routes Claude Code through its JSON-decision path, which
     // `--permission-mode acceptEdits` OVERRIDES; the plain-text + exit-2 path is
     // honored under EVERY permission mode.
-    process.stderr.write(`Dusk gate blocked: ${output.reason} [${r.kind} at ${r.file}:${r.line}]\n`);
+    const where = r.file ? ` at ${r.file}:${r.line}` : "";
+    process.stderr.write(`Dusk gate blocked: ${output.reason} [${r.kind}${where}]${r.hint ? ` — ${r.hint}` : ""}\n`);
     process.exit(2);
   }
-  // APPROVE: the allow IS the exit code — nothing on stdout.
+  // APPROVE: the allow IS the exit code — nothing on stdout. Non-blocking
+  // warnings (e.g. a superseded intent) go to stderr so they are not swallowed.
+  for (const w of output.warnings ?? []) process.stderr.write(`Dusk gate warning: ${w.message} [${w.kind} at ${w.file}:${w.line}]\n`);
   process.exit(0);
 }
 
@@ -59,14 +61,19 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   raw += chunk;
 });
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
   try {
-    emit(runGate(normalizeHookInput(JSON.parse(raw))));
+    const input = normalizeHookInput(JSON.parse(raw));
+    // The checks load the TypeScript parser; most writes (docs, config) never need it.
+    if (!isGatedFile(input.args.file_path)) emit({ decision: "approve" });
+    const { runGate } = await import("./runGate.js");
+    emit(runGate(input));
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     emit({
       decision: "block",
-      reason: "hook internal error",
-      structured_rejection: { kind: "hook_internal_error", file: "", line: 0, message: String((error as Error)?.message ?? error) },
+      reason: message,
+      structured_rejection: { kind: "hook_internal_error", file: "", line: 0, message },
     });
   }
 });
