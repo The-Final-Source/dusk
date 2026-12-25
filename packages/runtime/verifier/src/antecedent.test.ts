@@ -3,7 +3,7 @@ import { buildDerivedIndex } from "@dusk/core-index";
 import { IntentSchema, type Intent, type Verdict, type VerifierFactory } from "@dusk/core-schema";
 import { describe, expect, test } from "vitest";
 
-import { evaluateAntecedent, resolveUnit, type UnitUnderEvaluation } from "./antecedent.js";
+import { evaluateAntecedent, resolveUnits, type UnitUnderEvaluation } from "./antecedent.js";
 import { verifyIntent } from "./procedure.js";
 
 function rec(p: Partial<DecorationRecord> & Pick<DecorationRecord, "file" | "intent_path">): DecorationRecord {
@@ -114,31 +114,41 @@ describe("D.28 — structural records do not contaminate the antecedent gate", (
   });
 });
 
-describe("5.2 / P2-T7b — ambiguous antecedent is a structural error, never an LLM fallback", () => {
-  test("subject binding to multiple units returns verifier_evidence_too_large", () => {
-    const index = indexOf([
-      rec({ file: "a.ts", declaration_name: "createUser", intent_path: "api/idempotency-on-writes" }),
-      rec({ file: "a.ts", declaration_name: "updateUser", intent_path: "api/idempotency-on-writes" }),
-    ]);
-    const result = resolveUnit("api/idempotency-on-writes", index);
-    expect(result.success).toBe(false);
-    if (!result.success) expect(result.error.kind).toBe("verifier_evidence_too_large");
-  });
-
-  test("verifyIntent surfaces the ambiguity without calling the factory", async () => {
+// A rule claimed by several endpoints is several bindings of "the endpoint", not
+// an ambiguous one: refusing it would wedge the second endpoint to adopt the rule.
+describe("5.2 / P2-T7b — the antecedent binds to each claiming unit; never an LLM fallback", () => {
+  const intent = impliesIntent([{ id: "is-write", subject: "the endpoint", predicate: "is decorated with", object: "api/write-endpoint" }]);
+  const claim = (declaration_name: string, intent_path = "api/idempotency-on-writes"): DecorationRecord => rec({ file: "a.ts", declaration_name, intent_path });
+  const verifyWith = async (records: DecorationRecord[]) => {
     let factoryCalls = 0;
     const factory: VerifierFactory = async () => {
       factoryCalls += 1;
       return { intent_path: "x", decision: "accept", per_triple: [], aggregate_rationale: "" };
     };
-    const index = indexOf([
-      rec({ file: "a.ts", declaration_name: "createUser", intent_path: "api/idempotency-on-writes" }),
-      rec({ file: "a.ts", declaration_name: "updateUser", intent_path: "api/idempotency-on-writes" }),
-    ]);
-    const intent = impliesIntent([{ id: "is-write", subject: "the endpoint", predicate: "is decorated with", object: "api/write-endpoint" }]);
-    const result = await verifyIntent(intent, { index, readFile: () => "", maxLines: 200, verifierFactory: factory });
-    expect(result.success).toBe(false);
-    if (!result.success) expect(result.error.kind).toBe("verifier_evidence_too_large");
+    const result = await verifyIntent(intent, { index: indexOf(records), readFile: () => "", maxLines: 200, verifierFactory: factory });
+    return { result, factoryCalls };
+  };
+
+  test("every claiming declaration is a unit", () => {
+    expect(resolveUnits("api/idempotency-on-writes", indexOf([claim("createUser"), claim("updateUser"), claim("createUser")]))).toHaveLength(2);
+  });
+
+  test("the consequent is required when the antecedent holds for ANY claiming unit", async () => {
+    const { result, factoryCalls } = await verifyWith([claim("createUser"), claim("updateUser"), claim("updateUser", "api/write-endpoint")]);
+    expect(result.success && result.value.implies_antecedent_held).toBe(true);
+    expect(factoryCalls).toBe(1);
+  });
+
+  test("it is waived, with no call, only when the antecedent holds for none", async () => {
+    const { result, factoryCalls } = await verifyWith([claim("createUser"), claim("updateUser")]);
+    expect(result.success && result.value.implies_antecedent_held).toBe(false);
+    expect(factoryCalls).toBe(0);
+  });
+
+  test("an intent no declaration claims is REJECTED with a fix, never vacuously accepted and never an LLM call", async () => {
+    const { result, factoryCalls } = await verifyWith([]);
+    expect(result.success && result.value.decision).toBe("reject");
+    expect(result.success && result.value.aggregate_rationale).toContain("// @intent api/idempotency-on-writes");
     expect(factoryCalls).toBe(0);
   });
 });

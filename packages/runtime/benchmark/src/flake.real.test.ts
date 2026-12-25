@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { FlakeCharacterizationSchema } from "@dusk/core-schema";
+import { DEFAULT_MODEL, FlakeCharacterizationSchema } from "@dusk/core-schema";
 import { claudeCodeAvailable, claudeCodeModelClient } from "@dusk/runtime-verifier";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -16,7 +16,7 @@ import { realFixtureVerifierCall } from "./realAuditCall.js";
  * is asserted, and nothing gates on the values (report-only by construction).
  */
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? DEFAULT_MODEL;
 const TIMEOUT = 2 * 60 * 60 * 1000;
 
 let workDir: string;

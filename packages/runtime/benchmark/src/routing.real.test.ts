@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseDecorations } from "@dusk/core-decoration";
 import { buildDerivedIndex } from "@dusk/core-index";
 import { loadIntentTree } from "@dusk/core-graph";
-import type { BoundSpawn, SubAgentTrace, VerifierFactory } from "@dusk/core-schema";
+import { DEFAULT_MODEL, type BoundSpawn, type SubAgentTrace, type VerifierFactory } from "@dusk/core-schema";
 import { runTestRunner } from "@dusk/runtime-test-runner";
 import { claudeCodeAvailable, claudeCodeModelClient } from "@dusk/runtime-verifier";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -22,7 +22,7 @@ import { realTestPrepassFactory } from "@dusk/runtime-verifier";
  * Verifier's test-body pre-pass with the Test Runner never invoked on it.
  */
 const RUN_CORRECTNESS = Boolean(process.env.DUSK_RUN_CORRECTNESS) && claudeCodeAvailable();
-const MODEL = process.env.DUSK_VERIFIER_MODEL ?? "claude-sonnet-4-6";
+const MODEL = process.env.DUSK_VERIFIER_MODEL ?? DEFAULT_MODEL;
 const TIMEOUT = 2 * 60 * 60 * 1000;
 
 const stubTrace = (): SubAgentTrace => ({

@@ -15,10 +15,10 @@ import {
   type FocalVerdict,
 } from "@dusk/core-schema";
 
-import { evaluateAntecedent, resolveUnit, type UnitUnderEvaluation } from "./antecedent.js";
+import { gateAntecedent, unclaimedAntecedentRationale, type UnitUnderEvaluation } from "./antecedent.js";
 import { aggregateDecision } from "./composeAgg.js";
 import { assembleEvidence, type ReadFile } from "./evidence.js";
-import { type ModelClient, type ModelUsage, parseModelResponse } from "./modelClient.js";
+import { type ModelClient, type ModelResponse, type ModelUsage, parseModelResponse } from "./modelClient.js";
 import { focalVerdictFromAffirmative } from "./polarity.js";
 import { buildVerifierUserPrompt, supportId, type TripleToJudge } from "./prompt.js";
 import { aggregateSupportQuality } from "./supportQuality.js";
@@ -53,6 +53,16 @@ function vacuousAccept(intent: Intent): Verdict {
     per_triple: [],
     aggregate_rationale: "antecedent did not hold; consequent not required",
   };
+}
+
+/** A triple no focal claim covers: failed without a model — there is no code to judge (RFC §4.6). */
+function unclaimedTriple(triple: Triple, rationale: string): PerTripleVerdict {
+  return { triple_id: triple.id, focal_verdict: "fail", support_quality: "ok", polarity: triple.polarity, evidence: { support_claims: [] }, rationale };
+}
+
+function unclaimedReject(intent: Intent): Verdict {
+  const rationale = unclaimedAntecedentRationale(intent.id);
+  return { intent_path: intent.id, decision: "reject", per_triple: triplesOf(intent).map((t) => unclaimedTriple(t, rationale)), aggregate_rationale: rationale };
 }
 
 function aggregateRationale(decision: VerdictDecision, compose: string, focalVerdicts: FocalVerdict[]): string {
@@ -95,22 +105,26 @@ export async function verifyIntent(intent: Intent, deps: VerifyDeps): Promise<Ru
   let antecedentHeld: boolean | undefined;
 
   if (intent.compose === "implies") {
-    const unit = deps.unit
-      ? { success: true as const, value: deps.unit }
-      : resolveUnit(intent.id, deps.index);
-    if (!unit.success) return unit;
-    antecedentHeld = evaluateAntecedent(intent, unit.value, deps.index).held;
+    const gate = gateAntecedent(intent, deps.index, deps.unit);
+    if (gate.kind === "unclaimed") return { success: true, value: unclaimedReject(intent) };
+    antecedentHeld = gate.kind === "held";
     if (!antecedentHeld) return { success: true, value: vacuousAccept(intent) };
   }
 
   const triples = triplesOf(intent);
 
-  // Assemble scoped evidence per triple (bounded; overflow is a structural error).
-  const toJudge: TripleToJudge[] = [];
+  // Assemble scoped evidence per triple (bounded; see `assembleEvidence`).
+  const judged: TripleToJudge[] = [];
   for (const triple of triples) {
-    const evidence = assembleEvidence(intent.id, triple.id, deps.index, deps.readFile, deps.maxLines);
+    let evidence = assembleEvidence(intent.id, triple.id, deps.index, deps.readFile, deps.maxLines);
+    // A forbidden pattern is absent everywhere, so nothing claims it in particular:
+    // look for it in ALL the code this intent claims. Judging it on no code at all
+    // would pass whatever was written.
+    if (evidence.success && evidence.value.focal.length === 0 && triple.polarity === "negative") {
+      evidence = assembleEvidence(intent.id, null, deps.index, deps.readFile, deps.maxLines);
+    }
     if (!evidence.success) return evidence;
-    toJudge.push({ triple, focal: evidence.value.focal, support: evidence.value.support });
+    judged.push({ triple, ...evidence.value });
   }
 
   // Control-flow path: delegate the whole verdict to the injected factory (the double).
@@ -118,7 +132,7 @@ export async function verifyIntent(intent: Intent, deps: VerifyDeps): Promise<Ru
     const result = await deps.verifierFactory({
       intentPath: intent.id,
       sessionId: deps.sessionId ?? "",
-      assembledPrompt: buildVerifierUserPrompt(intent, toJudge),
+      assembledPrompt: buildVerifierUserPrompt(intent, judged),
     });
     if (isDuskError(result)) return { success: false, error: result };
     const verdict = intent.compose === "implies" ? { ...result, implies_antecedent_held: antecedentHeld } : result;
@@ -128,6 +142,12 @@ export async function verifyIntent(intent: Intent, deps: VerifyDeps): Promise<Ru
   if (!deps.modelClient) {
     return { success: false, error: duskError("internal_error", "verifyIntent requires a modelClient or verifierFactory", { recoverable: false }) };
   }
+
+  // An unclaimed triple is a fact the index settles, so the model is not asked.
+  // (`compose: none` is satisfied by failures; there, silence must not count.)
+  const unclaimed = new Set(intent.compose === "none" ? [] : judged.filter((j) => j.focal.length === 0).map((j) => j.triple.id));
+  const toJudge = judged.filter((j) => !unclaimed.has(j.triple.id));
+  if (toJudge.length === 0 && unclaimed.size > 0) return { success: true, value: assembleVerdict(intent, judged, new Map(), antecedentHeld) };
 
   const userPrompt = buildVerifierUserPrompt(intent, toJudge);
   const completion = await deps.modelClient.complete({
@@ -152,14 +172,26 @@ export async function verifyIntent(intent: Intent, deps: VerifyDeps): Promise<Ru
     };
   }
 
-  const perTriple: PerTripleVerdict[] = [];
-  const focalVerdicts: FocalVerdict[] = [];
-  for (const { triple, focal, support } of toJudge) {
-    // Completeness is guaranteed above — every scoped triple/support is present.
-    const answer = parsed.triples.find((t) => t.triple_id === triple.id)!;
-    const affirmativeHolds = answer.affirmative_holds;
-    const focalVerdict = focalVerdictFromAffirmative(affirmativeHolds, triple.polarity);
-    focalVerdicts.push(focalVerdict);
+  return { success: true, value: assembleVerdict(intent, judged, new Map(parsed.triples.map((t) => [t.triple_id, t])), antecedentHeld) };
+}
+
+/** Runtime half of the verdict: polarity inversion, support split, `compose` aggregation. */
+function assembleVerdict(
+  intent: Intent,
+  judged: readonly TripleToJudge[],
+  answers: ReadonlyMap<string, ModelResponse["triples"][number]>,
+  antecedentHeld: boolean | undefined,
+): Verdict {
+  const perTriple = judged.map(({ triple, focal, support, omittedLines = 0 }): PerTripleVerdict => {
+    // Completeness is checked before this, so a missing answer means "never asked".
+    const answer = answers.get(triple.id);
+    if (!answer) {
+      const only = support.length > 0 ? "only support claims cover it" : "nothing claims it";
+      return unclaimedTriple(
+        triple,
+        `unclaimed: ${only} — put \`// @intent ${intent.id} [${triple.id}]\` on the declaration or statement that achieves "${triple.subject} ${triple.predicate} ${triple.object}"`,
+      );
+    }
 
     const supportVerdicts: TripleVerdict[] = [];
     const failedSupports: PerTripleVerdict["evidence"]["support_claims"] = [];
@@ -172,33 +204,32 @@ export async function verifyIntent(intent: Intent, deps: VerifyDeps): Promise<Ru
       else failedSupports.push({ file: s.file, lines: s.lines, quote: s.quote, support_triple: s.support_triple, triple_verdict: verdict });
     });
 
-    perTriple.push({
+    const truncated = omittedLines > 0 ? ` [evidence truncated: ${omittedLines} claimed line(s) over verifier_evidence_max_lines were not judged]` : "";
+    return {
       triple_id: triple.id,
-      focal_verdict: focalVerdict,
+      focal_verdict: focalVerdictFromAffirmative(answer.affirmative_holds, triple.polarity),
       support_quality: aggregateSupportQuality(supportVerdicts),
       polarity: triple.polarity,
       evidence: {
-        ...(focal[0] ? { focal_claim: { file: focal[0].file, lines: focal[0].lines, quote: focal[0].quote } } : {}),
+        ...(focal[0] ? { focal_claim: focal[0] } : {}),
         // ALL focal claimants (v1.x) so the audit's citation scorer can match a
         // defect on any claimant line, not just the first.
-        ...(focal.length > 0 ? { focal_claims: focal.map((f) => ({ file: f.file, lines: f.lines, quote: f.quote })) } : {}),
+        ...(focal.length > 0 ? { focal_claims: focal } : {}),
         support_claims: failedSupports,
         ...(passCount > 0 ? { support_pass_count: passCount } : {}),
       },
-      rationale: answer.rationale,
-    });
-  }
+      rationale: `${answer.rationale}${truncated}`,
+    };
+  });
 
+  const focalVerdicts = perTriple.map((t) => t.focal_verdict);
   const decision = aggregateDecision(intent.compose, focalVerdicts, { antecedentHeld });
   return {
-    success: true,
-    value: {
-      intent_path: intent.id,
-      decision,
-      ...(intent.compose === "implies" ? { implies_antecedent_held: antecedentHeld } : {}),
-      per_triple: perTriple,
-      aggregate_rationale: aggregateRationale(decision, intent.compose, focalVerdicts),
-    },
+    intent_path: intent.id,
+    decision,
+    ...(intent.compose === "implies" ? { implies_antecedent_held: antecedentHeld } : {}),
+    per_triple: perTriple,
+    aggregate_rationale: aggregateRationale(decision, intent.compose, focalVerdicts),
   };
 }
 

@@ -1,4 +1,4 @@
-import type { DecorationRecord } from "@dusk/core-decoration";
+import { parseDecorations, type DecorationRecord } from "@dusk/core-decoration";
 import { buildDerivedIndex } from "@dusk/core-index";
 import { IntentSchema, type Intent } from "@dusk/core-schema";
 import { describe, expect, test } from "vitest";
@@ -114,5 +114,56 @@ describe("verifyIntent — verdict split + support summary (structural)", () => 
     expect(t.evidence.support_pass_count).toBe(3);
     expect(t.evidence.support_claims).toEqual([]); // only failed/low-confidence enumerated
     expect(t.support_quality).toBe("ok");
+  });
+});
+
+describe("verifyIntent — unclaimed triples, forbidden patterns, truncation", () => {
+  const intent: Intent = IntentSchema.parse({
+    id: "svc/q",
+    description: "d",
+    obligation: "must",
+    triples: [
+      { id: "a", subject: "the code", predicate: "does", object: "the thing" },
+      { id: "b", subject: "the code", predicate: "does", object: "another thing" },
+      { id: "no-sql", subject: "the code", predicate: "uses", object: "raw SQL", polarity: "negative" },
+    ],
+  });
+  const capture = (triples: ModelResponse["triples"]): { client: ModelClient; prompts: string[] } => {
+    const prompts: string[] = [];
+    const usage = { model: "fake", promptTokens: 1, completionTokens: 1, costUsd: 0, latencyMs: 0 };
+    return { prompts, client: { complete: async ({ user }) => (prompts.push(user), { text: JSON.stringify({ triples }), usage }) } };
+  };
+  const verify = (source: string, client: ModelClient, maxLines = 200) =>
+    verifyIntent(intent, { index: buildDerivedIndex(parseDecorations(source, "svc.ts"), new Map([["svc/q", intent]])), readFile: () => source, maxLines, modelClient: client });
+
+  test("no claim at all rejects every triple without a model call, negative ones included", async () => {
+    const m = capture([]);
+    const r = await verify("const x = 1;\n", m.client);
+    expect(m.prompts).toHaveLength(0);
+    expect(r.success && r.value.per_triple.map((t) => t.focal_verdict)).toEqual(["fail", "fail", "fail"]);
+  });
+
+  test("a support-only triple fails with the decorator to add; a forbidden pattern is judged on ALL claimed code", async () => {
+    const m = capture([
+      { triple_id: "a", affirmative_holds: true, rationale: "r", supports: [] },
+      { triple_id: "no-sql", affirmative_holds: true, rationale: "raw", supports: [{ id: "no-sql-s1", triple_verdict: "matches" }] },
+    ]);
+    const r = await verify('// @intent svc/q [a]\nrun(sql`drop`);\n// @intent-support svc/q [b] ["s", "p", "o"]\nhelp();\n', m.client);
+    if (!r.success) throw new Error(r.error.message);
+    const byId = Object.fromEntries(r.value.per_triple.map((t) => [t.triple_id, t]));
+    expect(byId.b.focal_verdict).toBe("fail");
+    expect(byId.b.rationale).toContain("// @intent svc/q [b]");
+    expect(m.prompts[0]).not.toContain("Triple b:");
+    expect(m.prompts[0].split("Triple no-sql:")[1]).toContain("run(sql`drop`)");
+    expect(byId["no-sql"].focal_verdict).toBe("fail");
+    expect(byId.a.focal_verdict).toBe("pass");
+  });
+
+  test("truncated evidence is told to the model and written into the verdict", async () => {
+    const answers = intent.triples!.map((t) => ({ triple_id: t.id, affirmative_holds: t.polarity === "positive", rationale: "r", supports: [] }));
+    const m = capture(answers);
+    const r = await verify(`// @intent svc/q\nfunction f() {\n${"  step();\n".repeat(30)}}\n`, m.client, 5);
+    expect(m.prompts[0]).toContain("27 more claimed line(s) did not fit");
+    expect(r.success && r.value.per_triple[0].rationale).toContain("27 claimed line(s) over verifier_evidence_max_lines");
   });
 });

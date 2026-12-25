@@ -2,15 +2,15 @@ import { dirname } from "node:path";
 
 import type { DecorationRecord } from "@dusk/core-decoration";
 import type { DerivedIndex } from "@dusk/core-index";
-import { duskError, type AntecedentTriple, type Intent, type RuntimeResult } from "@dusk/core-schema";
+import type { AntecedentTriple, Intent } from "@dusk/core-schema";
 
 /**
  * Deterministic antecedent evaluation for `compose: implies` (RFC §3.2.1; design
  * D4). Evaluates the antecedent group by INDEX LOOKUP against the closed
  * predicate vocabulary — never an LLM call. A `polarity: negative` antecedent
- * triple is a set-complement query. Ambiguous unit resolution returns a typed
- * structural error (never an LLM fallback) — protecting `must`-rules from silent
- * vacuous satisfaction.
+ * triple is a set-complement query. An intent no unit claims FAILS (never an LLM
+ * fallback, never a vacuous accept) — protecting `must`-rules from silent
+ * satisfaction.
  */
 export type UnitUnderEvaluation = { file: string; declarationName: string | null };
 
@@ -68,24 +68,36 @@ export function evaluateAntecedent(intent: Intent, unit: UnitUnderEvaluation, in
 }
 
 /**
- * Resolve the unique unit-under-evaluation carrying an intent. Multiple distinct
- * focal declarations → ambiguous → typed structural error (P2-T7b). Zero
- * declarations → also ambiguous (nothing to bind the antecedent subject to).
+ * Every declaration that focally claims an intent — each is a unit the antecedent
+ * is evaluated for (RFC §3.2.1 binds the subject to ONE unit at a time). A
+ * cross-cutting rule claimed by several endpoints is several bindings, not an
+ * ambiguous one.
  */
-export function resolveUnit(intentPath: string, index: DerivedIndex): RuntimeResult<UnitUnderEvaluation> {
-  const declarations = index.semanticRecords.filter(
-    (r) => r.intent_path === intentPath && FOCAL_MARKERS.has(r.marker) && r.scope === "declaration",
-  );
+export function resolveUnits(intentPath: string, index: DerivedIndex): UnitUnderEvaluation[] {
   const distinct = new Map<string, UnitUnderEvaluation>();
-  for (const r of declarations) distinct.set(`${r.file}::${r.declaration_name}`, { file: r.file, declarationName: r.declaration_name });
-
-  if (distinct.size === 1) return { success: true, value: [...distinct.values()][0] };
-  return {
-    success: false,
-    error: duskError(
-      "verifier_evidence_too_large",
-      `antecedent subject for ${intentPath} binds to ${distinct.size} units (must be exactly one)`,
-      { recoverable: false, details: { intentPath, unitCount: distinct.size } },
-    ),
-  };
+  for (const r of index.semanticRecords) {
+    if (r.intent_path !== intentPath || !FOCAL_MARKERS.has(r.marker) || r.scope !== "declaration") continue;
+    distinct.set(`${r.file}::${r.declaration_name}`, { file: r.file, declarationName: r.declaration_name });
+  }
+  return [...distinct.values()];
 }
+
+export type AntecedentGate =
+  | { kind: "held" }
+  | { kind: "not_held" }
+  /** No declaration claims the intent, so there is nothing to bind the subject to. */
+  | { kind: "unclaimed" };
+
+/**
+ * The deterministic gate both verification channels share. The consequent is
+ * required as soon as the antecedent holds for ANY claiming unit; it is waived
+ * only when it holds for none. No LLM on any branch.
+ */
+export function gateAntecedent(intent: Intent, index: DerivedIndex, unit?: UnitUnderEvaluation): AntecedentGate {
+  const units = unit ? [unit] : resolveUnits(intent.id, index);
+  if (units.length === 0) return { kind: "unclaimed" };
+  return { kind: units.some((u) => evaluateAntecedent(intent, u, index).held) ? "held" : "not_held" };
+}
+
+export const unclaimedAntecedentRationale = (intentPath: string): string =>
+  `no declaration claims ${intentPath}, so its antecedent has nothing to bind to: add \`// @intent ${intentPath}\` directly above the function it governs`;
