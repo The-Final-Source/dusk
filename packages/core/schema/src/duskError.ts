@@ -20,6 +20,8 @@ export const DUSK_ERROR_KINDS = [
   "bead_frozen",
   "bead_aborted",
   "implement_cancelled",
+  // The operator stopped the CLI run; finished work landed and the rest resumes.
+  "implement_interrupted",
   "cancellation_already_committed",
   // Author (Phase 4)
   "author_dialog_id_unknown",

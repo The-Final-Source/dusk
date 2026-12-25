@@ -51,6 +51,8 @@ export type RunImplementDeps = {
   resolveCommit?: (repoDir: string, ref: string) => string;
   /** Called when a Test-Verifier livelock is detected (the report is also persisted with the paused bead). */
   onLivelock?: (report: TestVerifierLivelockReport) => void;
+  /** True once the operator asked the run to stop: finished beads land, the current one is saved to resume. */
+  isInterrupted?: () => boolean;
   /** Called as each bead moves through the pipeline, and with the reason whenever one is sent back. */
   onProgress?: (progress: BeadProgress) => void;
 };

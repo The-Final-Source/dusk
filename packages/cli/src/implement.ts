@@ -116,6 +116,25 @@ function parseArgs(rest: string[]): { request?: string; resume?: string; scopeHi
   };
 }
 
+/** The first Ctrl-C stops the run where it can be resumed; the second quits on the spot. */
+function watchForInterrupt(): { isInterrupted: () => boolean; release: () => void } {
+  let interrupted = false;
+  const onSignal = (signal: NodeJS.Signals): void => {
+    if (interrupted) process.exit(signal === "SIGINT" ? 130 : 143);
+    interrupted = true;
+    process.stderr.write("\nimplement: stopping after the current step; finished work will land. Press Ctrl-C again to quit now.\n");
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  return {
+    isInterrupted: () => interrupted,
+    release: () => {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    },
+  };
+}
+
 /** One line per pipeline step, on stderr: a run takes minutes, and stdout carries only the result. */
 export function renderProgress({ intent_path, step, sent_back_because }: BeadProgress): string {
   const because = sent_back_because?.trim().split("\n")[0].slice(0, 200);
@@ -152,10 +171,12 @@ export async function runImplementCli(root: string, rest: string[], opts: { cloc
     return { ok: false, text: renderError(duskError("config_invalid", e instanceof Error ? e.message : String(e), { recoverable: true })) };
   }
 
+  const interruption = watchForInterrupt();
   const result = await runImplement(resume ? { resumeToken: resume } : { request, ...(scopeHint ? { scopeHint } : {}) }, {
     ...deps,
+    isInterrupted: interruption.isInterrupted,
     onProgress: (progress) => process.stderr.write(renderProgress(progress)),
-  });
+  }).finally(interruption.release);
   if (!result.success) return { ok: false, text: renderError(result.error) };
   const s = result.value;
   return {

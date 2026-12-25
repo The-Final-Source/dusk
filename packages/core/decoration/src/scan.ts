@@ -18,8 +18,8 @@ import type { DecorationRecord } from "./types.js";
  * the gate.
  */
 
-/** Comment-bearing source extensions parsed for inline `// @intent` decoration. */
-export const SOURCE_EXT: ReadonlySet<string> = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts"]);
+/** Comment-bearing source extensions parsed for inline `// @intent` (in SQL, `-- @intent`) decoration. */
+export const SOURCE_EXT: ReadonlySet<string> = new Set([".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".sql"]);
 
 export type ScanOptions = {
   /** `decoration.ignore` globs (defaults applied when omitted; see §4 `loadIgnoreGlobs`). */

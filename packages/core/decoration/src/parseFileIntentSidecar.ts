@@ -117,7 +117,7 @@ export function parseFileIntentSidecar(
   const parseErrors: ParseError[] = [];
   const root = parseTree(targetSource, parseErrors, { allowTrailingComma: true });
   if (!root || parseErrors.length > 0) {
-    return { ...empty, declaredTarget: body.target, findings: [{ kind: "malformed_sidecar", sidecar: sidecarFile, target: targetFile, message: "target is not parseable as JSON/JSONC" }] };
+    return { ...empty, declaredTarget: body.target, findings: [{ kind: "malformed_sidecar", sidecar: sidecarFile, target: targetFile, message: "target is not parseable as JSON/JSONC; a sidecar decorates comment-less JSON only — a file that has comments carries its own (`// @intent …`, in SQL `-- @intent …`)" }] };
   }
 
   const lineStarts = buildLineStarts(targetSource);

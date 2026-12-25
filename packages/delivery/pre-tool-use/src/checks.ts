@@ -1,10 +1,10 @@
 import { basename } from "node:path";
 
 import { SidecarBodySchema, isTestIntentPath, type Intent } from "@dusk/core-schema";
-import { conflictingClaims, parseDecorations, parseDotIntent, type DecorationRecord } from "@dusk/core-decoration";
+import { conflictingClaims, isSqlFile, parseDecorations, parseDotIntent, type DecorationRecord } from "@dusk/core-decoration";
 import { findIllegalNegation } from "@dusk/core-parser";
 
-import { checkDeclarationCoverage } from "./declarationCoverage.js";
+import { checkDeclarationCoverage, checkSqlCoverage } from "./declarationCoverage.js";
 import type { ProjectContext } from "./loadProject.js";
 import type { GateWarning, Rejection } from "./rejections.js";
 
@@ -30,7 +30,7 @@ function unresolvedMessage(intentPath: string, ctx: ProjectContext): string {
   return `unresolved intent path "${intentPath}"${invalid ? ` (its intent.yaml exists but is invalid: ${invalid} — run dusk validate)` : ""}`;
 }
 
-const isComment = (line: string): boolean => line.trim().startsWith("//");
+const isComment = (line: string): boolean => /^\s*(?:\/\/|--)/.test(line);
 
 /** Checks 2 + 3 — the intent path resolves, and every aspect id names one of its triples. */
 function checkReference(intentPath: string, aspectIds: readonly string[] | null | undefined, file: string, line: number, ctx: ProjectContext): Rejection[] {
@@ -74,7 +74,7 @@ export function runChecks(content: string, file: string, ctx: ProjectContext): {
   });
 
   // Check 1 + 6 — declaration & statement decoration completeness.
-  rejections.push(...checkDeclarationCoverage(content, file, new Set(records.map((r) => r.line))));
+  rejections.push(...(isSqlFile(file) ? checkSqlCoverage(content, file, records) : checkDeclarationCoverage(content, file, new Set(records.map((r) => r.line)))));
 
   // Check 8 — same statement carrying @intent and @intent-support for the same intent.
   for (const group of recordGroups(records)) {

@@ -1,5 +1,14 @@
 ## ADDED Requirements
 
+### Requirement: The CLI run reports progress and stops resumably
+
+`dusk implement` SHALL write one line per pipeline step to stderr, with the reason whenever a bead is sent back to Step 4; stdout SHALL carry only the result. The first SIGINT or SIGTERM SHALL stop the run before its next model call: beads already finished land, the current bead is saved, and the error (`implement_interrupted`) names the `--resume` command. A second signal SHALL exit at once.
+
+#### Scenario: Ctrl-C between beads
+
+- **WHEN** the run is interrupted while its second bead is being drafted
+- **THEN** the first bead's commit lands, and `dusk implement --resume <bead-id>` completes the second
+
 ### Requirement: No ungated write through the live MCP path
 
 The write surface SHALL NOT be constructible without the mechanical gate over the engineer's worktree diff, and `dusk mcp` SHALL refuse to serve `dusk_implement` when the gate is absent. A draft the gate blocks SHALL NOT reach the Verifier, a commit, or the main checkout.

@@ -1,5 +1,6 @@
 import { maskNonCode } from "./codeScanner.js";
 import { parseDecorations } from "./parseDecorations.js";
+import { isSqlFile, maskSql, sqlStatementSpan } from "./sqlScanner.js";
 import type { DecorationRecord } from "./types.js";
 
 /**
@@ -134,13 +135,15 @@ export type SourceRegions = {
 
 const BLOCK_HEAD_RE = /^(?:\}\s*)?(?:if|else|for|while|do|switch|try|catch|finally)\b/;
 
-const DECORATOR_LINE_RE = /^\s*\/\/\s*@intent\b/;
+const DECORATOR_LINE_RE = /^\s*(?:\/\/|--)\s*@intent\b/;
 const FUNCTION_HEAD_RE = /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\b|class\b|(?:const|let|var)\s+[\w$]+[^=]*=\s*(?:async\s*)?(?:function\b|\(|[\w$]+\s*=>|<))/;
 
 /** Resolve every decoration in a source file to the lines it claims. */
 export function sourceRegions(source: string, file: string): SourceRegions {
   const lines = source.split(/\r?\n/);
-  const masked = maskNonCode(source).split(/\r?\n/);
+  const isSql = isSqlFile(file);
+  const masked = (isSql ? maskSql(source) : maskNonCode(source)).split(/\r?\n/);
+  const spanFrom = isSql ? sqlStatementSpan : statementSpan;
 
   const byStart = new Map<number, DecoratedUnit>();
   const unitOfMarker = new Map<number, DecoratedUnit>();
@@ -150,7 +153,7 @@ export function sourceRegions(source: string, file: string): SourceRegions {
     if (target === null) continue;
     let unit = byStart.get(target);
     if (!unit) {
-      unit = { span: statementSpan(masked, target), records: [] };
+      unit = { span: spanFrom(masked, target), records: [] };
       byStart.set(target, unit);
     }
     unit.records.push(record);
@@ -178,7 +181,7 @@ export function sourceRegions(source: string, file: string): SourceRegions {
   const topLevel = (keep: RegExp): LineSpan[] => {
     const out: LineSpan[] = [];
     for (let i = codeLineFrom(masked, 1); i !== null; i = codeLineFrom(masked, i)) {
-      const span = statementSpan(masked, i);
+      const span = spanFrom(masked, i);
       const text = masked[i - 1].trim();
       if (keep.test(text)) out.push(/^(?:import\b|export\s*(?:type\s*)?[*{])/.test(text) ? span : { start: i, end: headEnd(masked, span) });
       i = span.end + 1;

@@ -1,3 +1,4 @@
+import { sqlStatements, type DecorationRecord } from "@dusk/core-decoration";
 import ts from "typescript";
 
 import type { Rejection } from "./rejections.js";
@@ -41,10 +42,20 @@ function isDecoratedAbove(lines: string[], recordLines: ReadonlySet<number>, lin
   for (let above = line - 1; above >= 1; above -= 1) {
     const text = lines[above - 1].trim();
     if (text === "") continue;
-    if (!text.startsWith("//")) return false;
+    if (!/^(?:\/\/|--)/.test(text)) return false;
     if (recordLines.has(above)) return true;
   }
   return false;
+}
+
+/** SQL has no declarations to export: every statement is decorated, or a file-level claim covers them all. */
+export function checkSqlCoverage(content: string, file: string, records: DecorationRecord[]): Rejection[] {
+  if (records.some((r) => r.scope === "file")) return [];
+  const lines = content.split(/\r?\n/);
+  const recordLines = new Set(records.map((r) => r.line));
+  return sqlStatements(content)
+    .filter(({ start }) => !isDecoratedAbove(lines, recordLines, start))
+    .map(({ start }) => ({ kind: "missing_statement_decorator", file, line: start, message: "SQL statement without a decoration", hint: "put `-- @intent <path> [aspects]` directly above it, or `-- @intent-file <path>` at the top of the file" }));
 }
 
 export function checkDeclarationCoverage(content: string, file: string, recordLines: ReadonlySet<number>): Rejection[] {

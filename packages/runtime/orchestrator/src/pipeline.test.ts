@@ -371,6 +371,22 @@ describe("a Test-Verifier livelock", () => {
 });
 
 describe("cancel, concurrency and reuse", () => {
+  test("an interrupted run lands what is finished and resumes with the rest", async () => {
+    let interrupted = false;
+    const p = pipeline({ engineer: (call) => (draft(call), void (interrupted = primaryOf(call).endsWith("unit-tests"))) }, { isInterrupted: () => interrupted });
+    const stopped = await p.run();
+    if (stopped.success) throw new Error("expected a stop");
+    expect(stopped.error).toMatchObject({ kind: "implement_interrupted", recoverable: true, details: { remaining_intents: ["api/list/unit-tests"] } });
+    expect(stopped.error.recovery_hint).toContain(`--resume ${stopped.error.bead_id}`);
+    expect(existsSync(join(mg.repoDir, "src/list.ts"))).toBe(true);
+    expect(existsSync(join(mg.repoDir, "src/list.unit.test.ts"))).toBe(false);
+
+    interrupted = false;
+    const resumed = await runImplement({ resumeToken: stopped.error.bead_id! }, pipeline().deps);
+    expect(resumed.success).toBe(true);
+    expect(existsSync(join(mg.repoDir, "src/list.unit.test.ts"))).toBe(true);
+  });
+
   test("a cancel lets the call in flight finish, starts nothing more, and leaves the worktree for the cancel pass", async () => {
     const p = pipeline({ engineer: (call) => (draft(call), setCancelFlag("changed my mind")) });
     const finished = p.run();

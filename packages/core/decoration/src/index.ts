@@ -8,3 +8,4 @@ export * from "./scan.js";
 export * from "./codeScanner.js";
 export * from "./codeRegions.js";
 export * from "./conflictingClaims.js";
+export * from "./sqlScanner.js";

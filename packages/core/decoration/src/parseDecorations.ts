@@ -1,7 +1,10 @@
 import { maskNonCode } from "./codeScanner.js";
+import { isSqlFile, maskSql } from "./sqlScanner.js";
 import type { DecorationMarker, DecorationRecord, DecorationScope, IgnoreClause, SupportTriple } from "./types.js";
 
-const MARKER_RE = /^\s*\/\/\s*@intent(-support|-test-file|-test|-file|-ignore)?(?=\s|$)\s*(.*)$/;
+const MARKER = "\\s*@intent(-support|-test-file|-test|-file|-ignore)?(?=\\s|$)\\s*(.*)$";
+const MARKER_RE = new RegExp(`^\\s*//${MARKER}`);
+const SQL_MARKER_RE = new RegExp(`^\\s*--${MARKER}`);
 
 function suffixToMarker(suffix: string | undefined): DecorationMarker {
   switch (suffix) {
@@ -69,13 +72,15 @@ function resolveScope(marker: DecorationMarker, lines: string[], masked: string[
   return { scope: "statement", declaration_name: null };
 }
 
-/** Parse all decoration markers out of a TypeScript source into structured records. */
+/** Parse all decoration markers out of a TypeScript/JavaScript or SQL source into structured records. */
 export function parseDecorations(source: string, file: string): DecorationRecord[] {
   const lines = source.split(/\r?\n/);
-  const masked = maskNonCode(source).split(/\r?\n/);
+  const isSql = isSqlFile(file);
+  const masked = (isSql ? maskSql(source) : maskNonCode(source)).split(/\r?\n/);
+  const markerRe = isSql ? SQL_MARKER_RE : MARKER_RE;
   const records: DecorationRecord[] = [];
   for (let i = 0; i < lines.length; i += 1) {
-    const matched = lines[i].match(MARKER_RE);
+    const matched = lines[i].match(markerRe);
     if (!matched) continue;
     const marker = suffixToMarker(matched[1]);
     const rest = parseRest(marker, matched[2]);

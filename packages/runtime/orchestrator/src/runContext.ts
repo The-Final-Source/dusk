@@ -28,6 +28,9 @@ export type DeterministicTrace = Pick<SubAgentTrace, "role" | "invocation_site" 
 export const cancelledError = (beadId: string) =>
   duskError("implement_cancelled", `the run was cancelled${cancelReason(beadId) ? `: ${cancelReason(beadId)}` : ""}`, { recoverable: false, bead_id: beadId });
 
+const interruptedError = (beadId?: string) =>
+  duskError("implement_interrupted", "the run was stopped before it finished", { recoverable: true, ...(beadId ? { bead_id: beadId } : {}), recovery_hint: "continue where it stopped" });
+
 export function createRunContext(input: { deps: RunImplementDeps; snapshot: SessionSnapshot; run: ActiveRun; request: string; seeds: string[] }): RunContext {
   const { deps, snapshot, run } = input;
   const usage: RunContext["usage"] = { traceIds: [], costUsd: 0 };
@@ -42,7 +45,8 @@ export function createRunContext(input: { deps: RunImplementDeps; snapshot: Sess
   // Cancel is flag-and-drain (RFC §10.1.2): the call in flight finishes, the next never starts.
   const spawn: BoundSpawn = async (params) => {
     if (params.beadId && isCancelled(params.beadId)) return err(cancelledError(params.beadId));
-    return spawnSubAgent(params, {
+    if (deps.isInterrupted?.()) return err(interruptedError(params.beadId));
+    const outcome = await spawnSubAgent(params, {
       rootDir: deps.rootDir,
       env: deps.env,
       clock: deps.clock,
@@ -51,6 +55,8 @@ export function createRunContext(input: { deps: RunImplementDeps; snapshot: Sess
       traceSink,
       indexSnapshotId: snapshot.id,
     });
+    // Ctrl-C reaches the model process too, so its failure is the interruption, not an outage.
+    return !outcome.success && deps.isInterrupted?.() ? err(interruptedError(params.beadId)) : outcome;
   };
 
   const emit = (fields: DeterministicTrace): string => {

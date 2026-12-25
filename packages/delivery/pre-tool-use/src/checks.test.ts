@@ -186,6 +186,17 @@ describe("supersedes gate-warn (P1-T21)", () => {
 });
 
 // RFC §4.6 checks 1 + 6, over real syntax rather than a line scan.
+describe("SQL files", () => {
+  const found = (content: string): string[] => runChecks(content, join(repo.dir, "migrations/0001.sql"), ctx).rejections.map((r) => `${r.kind}:${r.line}`);
+
+  test("each statement needs a `--` decoration, unless the file carries one", () => {
+    expect(isGatedFile("migrations/0001.sql")).toBe(true);
+    expect(found("-- @intent api/x [a]\nCREATE TABLE t (\n  id int\n);\nCREATE INDEX i ON t (id);\n")).toEqual(["missing_statement_decorator:5"]);
+    expect(found("-- @intent-file api/x\nCREATE TABLE t (id int);\nCREATE INDEX i ON t (id);\n")).toEqual([]);
+    expect(found("-- @intent api/nope [a]\nSELECT 1;\n")).toEqual(["unresolved_intent_path:1"]);
+  });
+});
+
 describe("declaration and statement coverage", () => {
   const found = (content: string, file = FILE()): string[] => runChecks(content, file, ctx).rejections.map((r) => `${r.kind}:${r.line}`);
   const D = "// @intent api/x [a]\n";
